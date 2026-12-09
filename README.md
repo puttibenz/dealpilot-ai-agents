@@ -1,5 +1,7 @@
 # DealPilot 🎯
 
+[![CI](https://github.com/puttibenz/dealpilot-ai-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/puttibenz/dealpilot-ai-agents/actions/workflows/ci.yml)
+
 > Multi-Agent AI Sales Assistant that delivers a personalized **Daily Sales Briefing** for SDRs — powered by **Google ADK (`SequentialAgent` + `McpToolset`)** and **4 Python FastMCP Servers**.
 >
 > *"Your SDR's morning coffee — but for deals."*
@@ -12,7 +14,7 @@
 
 - **Full Recorded Walkthrough (MP4):** [`docs/assets/dealpilot_demo.mp4`](docs/assets/dealpilot_demo.mp4)
 - **3-Minute Presentation Script:** [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md)
-- **Cloud Run Live URL:** `https://<your-cloud-run-service>.a.run.app` *(replace after `gcloud run deploy`; health probe at `/health`)*
+- **Deployment:** Ready for **Google Cloud Run** (non-root Docker + `/health` probe — see [Cloud Run Deployment](#cloud-run-deployment--container-hardening))
 
 | Pipeline Runner (PII-Masked Streaming Logs) | Generated Daily Sales Briefing |
 | :---: | :---: |
@@ -172,7 +174,7 @@ gcloud run deploy dealpilot \
   --set-env-vars ADK_MODEL=gemini-3.5-flash-lite,USE_SECRET_MANAGER=true,INTEGRATION_MODE=auto
 ```
 
-*(Note: After deployment, update the **Cloud Run Live URL** at the top of this README and verify `curl https://<your-cloud-run-service>.a.run.app/health`.)*
+*(After deploying, retrieve your live URL via `gcloud run services describe dealpilot --region us-central1 --format='value(status.url)'` and verify the `/health` probe.)*
 
 ---
 

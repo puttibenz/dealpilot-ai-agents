@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  test-and-eval:
+    name: Pytest & Offline MCP Eval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit, FastMCP stdio, ADK McpToolset & hygiene tests
+        run: pytest -v
+
+      - name: Run offline Agent Evaluation Suite (real FastMCP stdio + deterministic rubric)
+        run: python eval/run_eval.py --mode mock --personas sdr_001 sdr_002 --top-n 3 --search-mode mock --output-dir /tmp/eval_ci
+
+  docker-build:
+    name: Docker Hardening & Health Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t dealpilot:ci -f docker/Dockerfile .
+
+      - name: Verify non-root user & /health endpoint
+        run: |
+          UID_OUT=$(docker run --rm --entrypoint id -u dealpilot:ci)
+          test "$UID_OUT" != "0"
+          docker run --rm --entrypoint python dealpilot:ci -c "from fastapi.testclient import TestClient; from ui.app import app; r = TestClient(app).get('/health'); assert r.status_code == 200"
