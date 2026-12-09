@@ -29,7 +29,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run unit, FastMCP stdio, ADK McpToolset & hygiene tests
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Run offline Agent Evaluation Suite (real FastMCP stdio + deterministic rubric)
         run: python eval/run_eval.py --mode mock --personas sdr_001 sdr_002 --top-n 3 --search-mode mock --output-dir /tmp/eval_ci
@@ -46,6 +46,7 @@ jobs:
 
       - name: Verify non-root user & /health endpoint
         run: |
-          UID_OUT=$(docker run --rm --entrypoint id -u dealpilot:ci)
+          UID_OUT=$(docker run --rm --entrypoint id dealpilot:ci -u)
+          echo "Container UID: $UID_OUT"
           test "$UID_OUT" != "0"
           docker run --rm --entrypoint python dealpilot:ci -c "from fastapi.testclient import TestClient; from ui.app import app; r = TestClient(app).get('/health'); assert r.status_code == 200"
