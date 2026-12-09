@@ -48,6 +48,7 @@ def get_secret(secret_id: str) -> str:
         env_key = secret_id.upper().replace("-", "_")
         return os.getenv(env_key, "")
     except Exception as e:
-        print(f"⚠️ Error accessing Secret Manager: {str(e)}. Falling back to env vars.")
+        from utils.logging import log_warning
+        log_warning(f"Error accessing Secret Manager: {str(e)}. Falling back to env vars.")
         env_key = secret_id.upper().replace("-", "_")
         return os.getenv(env_key, "")

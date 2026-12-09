@@ -1,0 +1,371 @@
+{
+  "metadata": {
+    "timestamp": "2026-12-09T11:18:35.598240",
+    "eval_mode": "live",
+    "search_mode": "auto",
+    "model": "gemini-3.5-flash-lite",
+    "judge_model": "gemini-3.5-flash-lite",
+    "personas": [
+      "sdr_001",
+      "sdr_002"
+    ],
+    "top_n": 3,
+    "runs_per_persona": 1
+  },
+  "passed": true,
+  "summary": {
+    "schema_valid_rate": 1.0,
+    "constraint_pass_rate": 1.0,
+    "completion_rate": 1.0,
+    "mean_style_score": 4.92
+  },
+  "persona_style_scores": {
+    "sdr_001": {
+      "sdr_name": "Somchai",
+      "drafts_evaluated": 3,
+      "tone_alignment": 5.0,
+      "greeting_signoff_fidelity": 5.0,
+      "personalization_grounding": 5.0,
+      "cta_clarity": 5.0,
+      "overall_score": 5.0
+    },
+    "sdr_002": {
+      "sdr_name": "Kevin",
+      "drafts_evaluated": 3,
+      "tone_alignment": 5.0,
+      "greeting_signoff_fidelity": 4.33,
+      "personalization_grounding": 5.0,
+      "cta_clarity": 5.0,
+      "overall_score": 4.83
+    }
+  },
+  "persona_differentiation": {
+    "is_distinct": true,
+    "lexical_overlap_ratio": 0.153,
+    "style_signals": {
+      "compared_leads": 3,
+      "sdr_001_dear_greetings": 3,
+      "sdr_002_hi_greetings": 2
+    },
+    "reasoning": "Mean Jaccard lexical overlap=0.153 across 3 matching leads; sdr_001 'Dear'=3, sdr_002 'Hi'=2."
+  },
+  "telemetry": {
+    "runs": 2,
+    "mean_total_latency_ms": 54302.36,
+    "p95_total_latency_ms": 59734.44,
+    "avg_total_tokens": 140152.0,
+    "avg_prompt_tokens": 132971.0,
+    "avg_candidates_tokens": 7181.0,
+    "avg_cost_per_briefing_usd": 0.057843,
+    "projected_cost_per_1000_briefings_usd": 57.84,
+    "avg_mcp_tool_calls_per_run": 9.0,
+    "agents": {
+      "crm_agent": {
+        "mean_latency_ms": 18479.49,
+        "p95_latency_ms": 21218.03,
+        "avg_prompt_tokens": 4130.0,
+        "avg_candidates_tokens": 485.0,
+        "avg_total_tokens": 4615.0,
+        "avg_cost_usd": 0.002451,
+        "avg_mcp_tool_calls": 1.0
+      },
+      "research_agent": {
+        "mean_latency_ms": 14030.72,
+        "p95_latency_ms": 20029.91,
+        "avg_prompt_tokens": 11748.5,
+        "avg_candidates_tokens": 999.0,
+        "avg_total_tokens": 12747.5,
+        "avg_cost_usd": 0.006022,
+        "avg_mcp_tool_calls": 3.0
+      },
+      "writer_agent": {
+        "mean_latency_ms": 3354.95,
+        "p95_latency_ms": 3643.48,
+        "avg_prompt_tokens": 11213.0,
+        "avg_candidates_tokens": 727.5,
+        "avg_total_tokens": 11940.5,
+        "avg_cost_usd": 0.005182,
+        "avg_mcp_tool_calls": 0.0
+      },
+      "scheduler_agent": {
+        "mean_latency_ms": 14535.02,
+        "p95_latency_ms": 16590.39,
+        "avg_prompt_tokens": 105879.5,
+        "avg_candidates_tokens": 4969.5,
+        "avg_total_tokens": 110849.0,
+        "avg_cost_usd": 0.044188,
+        "avg_mcp_tool_calls": 5.0
+      }
+    }
+  },
+  "runs": [
+    {
+      "sdr_id": "sdr_001",
+      "run_index": 1,
+      "schema_checks": [
+        {
+          "agent_name": "crm_agent",
+          "valid": true,
+          "error": ""
+        },
+        {
+          "agent_name": "research_agent",
+          "valid": true,
+          "error": ""
+        },
+        {
+          "agent_name": "writer_agent",
+          "valid": true,
+          "error": ""
+        },
+        {
+          "agent_name": "scheduler_agent",
+          "valid": true,
+          "error": ""
+        }
+      ],
+      "constraint_checks": [
+        {
+          "name": "crm_top_n_sorted_dates",
+          "passed": true,
+          "details": "count=3/3, sorted_desc=True, dates_ok=True"
+        },
+        {
+          "name": "research_coverage_and_limits",
+          "passed": true,
+          "details": "coverage=3/3, limits_ok=True"
+        },
+        {
+          "name": "writer_length_and_coverage",
+          "passed": true,
+          "details": "drafts=3/3, subject_violations=[], body_violations=[]"
+        },
+        {
+          "name": "scheduler_cadence_and_html",
+          "passed": true,
+          "details": "events=12/12, sent=True, html_exists=True"
+        }
+      ],
+      "style_judgments": [
+        {
+          "company": "Stripe",
+          "tone_alignment": 5,
+          "greeting_signoff_fidelity": 5,
+          "personalization_grounding": 5,
+          "cta_clarity": 5,
+          "overall_score": 5.0,
+          "reasoning": "The email perfectly mirrors Somchai's professional, metric-driven persona, utilizes the exact requested greeting and sign-off conventions, accurately grounds personalization in the provided Stripe AI startup acquisition news, and ends with a clear, low-friction CTA."
+        },
+        {
+          "company": "Datadog",
+          "tone_alignment": 5,
+          "greeting_signoff_fidelity": 5,
+          "personalization_grounding": 5,
+          "cta_clarity": 5,
+          "overall_score": 5.0,
+          "reasoning": "The email perfectly mirrors Somchai's professional, structured tone, numerical value focus, and signature conventions. It accurately grounds personalization in Datadog's recent market rally and pain points without hallucinating facts, and provides a clear, low-friction CTA."
+        },
+        {
+          "company": "Snowflake",
+          "tone_alignment": 5,
+          "greeting_signoff_fidelity": 5,
+          "personalization_grounding": 5,
+          "cta_clarity": 5,
+          "overall_score": 5.0,
+          "reasoning": "The candidate email draft perfectly matches Somchai's professional, polite tone and numerical value structure. It correctly uses the specified 'Dear [Name],' greeting and exact sign-off conventions including the department name. The personalization accurately incorporates the real research regarding Snowflake's CFO appointment and 45% revenue growth without inventing facts. Finally, the call-to-action is clear, polite, and low-friction."
+        }
+      ],
+      "telemetry": {
+        "total_latency_ms": 48870.28,
+        "agents": {
+          "crm_agent": {
+            "agent_name": "crm_agent",
+            "latency_ms": 21218.03,
+            "prompt_tokens": 4130,
+            "candidates_tokens": 485,
+            "total_tokens": 4615,
+            "estimated_cost_usd": 0.002451,
+            "mcp_tool_calls": 1,
+            "mcp_tool_names": [
+              "fetch_and_rank_leads"
+            ]
+          },
+          "research_agent": {
+            "agent_name": "research_agent",
+            "latency_ms": 8031.52,
+            "prompt_tokens": 12082,
+            "candidates_tokens": 1167,
+            "total_tokens": 13249,
+            "estimated_cost_usd": 0.006542,
+            "mcp_tool_calls": 3,
+            "mcp_tool_names": [
+              "research_company",
+              "research_company",
+              "research_company"
+            ]
+          },
+          "writer_agent": {
+            "agent_name": "writer_agent",
+            "latency_ms": 3066.43,
+            "prompt_tokens": 12212,
+            "candidates_tokens": 739,
+            "total_tokens": 12951,
+            "estimated_cost_usd": 0.005511,
+            "mcp_tool_calls": 0,
+            "mcp_tool_names": []
+          },
+          "scheduler_agent": {
+            "agent_name": "scheduler_agent",
+            "latency_ms": 12479.66,
+            "prompt_tokens": 112316,
+            "candidates_tokens": 5139,
+            "total_tokens": 117455,
+            "estimated_cost_usd": 0.046542,
+            "mcp_tool_calls": 5,
+            "mcp_tool_names": [
+              "create_followup_schedule",
+              "create_followup_schedule",
+              "create_followup_schedule",
+              "generate_and_save_briefing",
+              "send_briefing_from_file"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "sdr_id": "sdr_002",
+      "run_index": 1,
+      "schema_checks": [
+        {
+          "agent_name": "crm_agent",
+          "valid": true,
+          "error": ""
+        },
+        {
+          "agent_name": "research_agent",
+          "valid": true,
+          "error": ""
+        },
+        {
+          "agent_name": "writer_agent",
+          "valid": true,
+          "error": ""
+        },
+        {
+          "agent_name": "scheduler_agent",
+          "valid": true,
+          "error": ""
+        }
+      ],
+      "constraint_checks": [
+        {
+          "name": "crm_top_n_sorted_dates",
+          "passed": true,
+          "details": "count=3/3, sorted_desc=True, dates_ok=True"
+        },
+        {
+          "name": "research_coverage_and_limits",
+          "passed": true,
+          "details": "coverage=3/3, limits_ok=True"
+        },
+        {
+          "name": "writer_length_and_coverage",
+          "passed": true,
+          "details": "drafts=3/3, subject_violations=[], body_violations=[]"
+        },
+        {
+          "name": "scheduler_cadence_and_html",
+          "passed": true,
+          "details": "events=12/12, sent=True, html_exists=True"
+        }
+      ],
+      "style_judgments": [
+        {
+          "company": "Stripe",
+          "tone_alignment": 5,
+          "greeting_signoff_fidelity": 5,
+          "personalization_grounding": 5,
+          "cta_clarity": 5,
+          "overall_score": 5.0,
+          "reasoning": "The email perfectly captures Kevin's casual, modern, and brief style, utilizes the correct greeting and sign-off conventions, accurately grounds itself in the provided company research without making false claims, and ends with a clear, low-friction CTA."
+        },
+        {
+          "company": "Datadog",
+          "tone_alignment": 5,
+          "greeting_signoff_fidelity": 3,
+          "personalization_grounding": 5,
+          "cta_clarity": 5,
+          "overall_score": 4.5,
+          "reasoning": "The email captures Kevin's casual, brief, and modern tone exceptionally well and uses the research accurately (DASH 2026 recap and ops workflows). The CTA is clear and low-friction. However, the greeting failed to use 'Hi Charlie Chen,' or 'Hi Charlie,' because it just used 'Charlie Chen,' missing the conventional 'Hi [Name],' format found in all few-shot examples."
+        },
+        {
+          "company": "Snowflake",
+          "tone_alignment": 5,
+          "greeting_signoff_fidelity": 5,
+          "personalization_grounding": 5,
+          "cta_clarity": 5,
+          "overall_score": 5.0,
+          "reasoning": "The email draft perfectly aligns with Kevin's casual, brief, and modern persona. It precisely incorporates the correct greeting, sign-off convention, and talking points directly sourced from the research without hallucinating details. The call-to-action is specific, clear, and maintains low friction."
+        }
+      ],
+      "telemetry": {
+        "total_latency_ms": 59734.44,
+        "agents": {
+          "crm_agent": {
+            "agent_name": "crm_agent",
+            "latency_ms": 15740.94,
+            "prompt_tokens": 4130,
+            "candidates_tokens": 485,
+            "total_tokens": 4615,
+            "estimated_cost_usd": 0.002451,
+            "mcp_tool_calls": 1,
+            "mcp_tool_names": [
+              "fetch_and_rank_leads"
+            ]
+          },
+          "research_agent": {
+            "agent_name": "research_agent",
+            "latency_ms": 20029.91,
+            "prompt_tokens": 11415,
+            "candidates_tokens": 831,
+            "total_tokens": 12246,
+            "estimated_cost_usd": 0.005502,
+            "mcp_tool_calls": 3,
+            "mcp_tool_names": [
+              "research_company",
+              "research_company",
+              "research_company"
+            ]
+          },
+          "writer_agent": {
+            "agent_name": "writer_agent",
+            "latency_ms": 3643.48,
+            "prompt_tokens": 10214,
+            "candidates_tokens": 716,
+            "total_tokens": 10930,
+            "estimated_cost_usd": 0.004854,
+            "mcp_tool_calls": 0,
+            "mcp_tool_names": []
+          },
+          "scheduler_agent": {
+            "agent_name": "scheduler_agent",
+            "latency_ms": 16590.39,
+            "prompt_tokens": 99443,
+            "candidates_tokens": 4800,
+            "total_tokens": 104243,
+            "estimated_cost_usd": 0.041833,
+            "mcp_tool_calls": 5,
+            "mcp_tool_names": [
+              "create_followup_schedule",
+              "create_followup_schedule",
+              "create_followup_schedule",
+              "generate_and_save_briefing",
+              "send_briefing_from_file"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
