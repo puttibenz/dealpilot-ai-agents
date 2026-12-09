@@ -4,16 +4,16 @@
   "style_description": "Casual style, very brief, modern, conversational and fast. Likes to start with news highlights or interesting details about the prospect's company. Often starts with 'Hi [Name],' and ends with 'Thanks,' or 'Talk soon, Kevin'.",
   "past_emails": [
     {
-      "subject": "Congrats on Shield Tech's Series C! 🚀",
-      "body": "Hi Steve,\n\nI just saw the news about Shield Tech securing $50M in Series C funding. Big congratulations! That's awesome.\n\nWhen scaling this fast, security systems can take a heavy load. We build AI Agents that help reduce backend stress and handle false positive alerts a lot better.\n\nDo you have 10 minutes for a quick chat this week? Let me know what day works best!\n\nThanks,\nKevin"
+      "subject": "Loved Stripe's latest global billing rollout!",
+      "body": "Hi Alice,\n\nI just saw the latest updates around Stripe's global billing tools—huge milestone!\n\nWhen scaling volume this fast, enterprise ops teams usually hit manual review bottlenecks. We build AI Agents that cut operational triage time by 35% without adding headcount.\n\nDo you have 10 minutes for a quick chat this week? Let me know what day works best!\n\nThanks,\nKevin"
     },
     {
-      "subject": "Loved TechCorp's new app! Quick question on traffic management",
-      "body": "Hi Alice,\n\nI tried out TechCorp's new Workflow Automation feature and it looks amazing. I really love the UI!\n\nI noticed your user base is growing super fast. Are you facing any customer queue build-ups or slow backend response times? We recently helped a similar system improve request handling speed by 35% and thought it might be helpful.\n\nIf you're open to a casual chat, are you free next Tuesday afternoon?\n\nTalk soon,\nKevin"
+      "subject": "Quick thought on Datadog's newest observability release",
+      "body": "Hi Charlie,\n\nSaw Datadog's recent observability feature announcements and really liked the direction.\n\nWith customer workloads growing fast, are your ops teams seeing alert triage backlogs? We recently helped an enterprise infra team speed up workflow routing by 35%.\n\nOpen to a casual 10-minute chat next Tuesday afternoon?\n\nTalk soon,\nKevin"
     },
     {
-      "subject": "Apex Finance's new digital asset portfolio & system stability",
-      "body": "Hi Evan,\n\nI've been following the news about Apex Finance's digital asset transactions growing by 40%. Fantastic milestone!\n\nWith traffic growing this fast, I imagine your compliance and IT security teams are kept quite busy. We built an AI assistant that automates compliance checks, saving IT teams about half their time.\n\nAre you free for a quick 15-minute call this Thursday at 2 PM? Would love to share some ideas.\n\nTalk soon,\nKevin"
+      "subject": "Snowflake's AI data cloud momentum & workflow speed",
+      "body": "Hi Evan,\n\nI've been following Snowflake's recent AI data cloud updates—super impressive momentum!\n\nWith enterprise demand growing this fast, I imagine your governance and ops teams are stretched thin. We built an AI assistant that automates compliance prep, cutting manual hours in half.\n\nFree for a quick 15-minute call this Thursday at 2 PM? Would love to share a couple of ideas.\n\nTalk soon,\nKevin"
     }
   ]
 }

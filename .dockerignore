@@ -1,0 +1,38 @@
+# Version control & local secrets
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+credentials/
+token.json
+*.key
+*.pem
+
+# Virtual environments & caches
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Tests, evaluation outputs & heavy demo media
+tests/
+eval/results/
+docs/assets/*.mp4
+docs/assets/*.webm
+docs/assets/*.gif
+
+# Runtime generated artifacts & logs
+logs/
+*.log
+data/pipeline_run.log
+data/mock_*.json
+data/briefing*.html
+data/output/
+*.png
+!data/dealpilot_*.png

@@ -1,30 +1,35 @@
 # Base Image
 FROM python:3.11-slim
 
-# Set working directory
+# Runtime environment hygiene
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    PORT=8080 \
+    ALLOW_INTERACTIVE_OAUTH=false \
+    INTEGRATION_MODE=auto
+
 WORKDIR /app
 
-# Install system dependencies (if any)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements and install dependencies
+# Install Python dependencies first for layer caching
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
 
-# Copy the rest of the application code
+# Copy application source
 COPY . .
 
-# Create necessary directories
-RUN mkdir -p data credentials
+# Create writable runtime directories and switch to non-root user
+RUN groupadd --system appgroup \
+    && useradd --system --gid appgroup --create-home appuser \
+    && mkdir -p /app/data /app/credentials \
+    && chown -R appuser:appgroup /app
 
-# Expose port
+USER appuser
+
 EXPOSE 8080
 
-# Environment variables defaults
-ENV PORT=8080
-ENV PYTHONPATH=.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python -c "import os, urllib.request; port = os.getenv('PORT', '8080'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3)" || exit 1
 
-# Start the application
-CMD ["python", "ui/app.py"]
+CMD ["sh", "-c", "uvicorn ui.app:app --host 0.0.0.0 --port ${PORT:-8080}"]

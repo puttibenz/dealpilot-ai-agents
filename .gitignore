@@ -12,10 +12,12 @@ venv/
 .venv/
 env/
 
-# Environment variables & Secrets — ห้าม commit เด็ดขาด
+# Environment variables & Secrets — Never commit
 .env
 *.key
+*.pem
 credentials/
+token.json
 
 # IDE
 .vscode/
@@ -27,9 +29,12 @@ credentials/
 .DS_Store
 Thumbs.db
 
-# Project specific
+# Runtime artifacts & logs
 data/output/
+data/mock_*.json
+data/pipeline_run.log
 logs/
 *.log
 briefing*.html
-token.json
+data/briefing*.html
+eval/results/eval_briefing_*.html

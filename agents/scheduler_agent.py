@@ -1,17 +1,22 @@
 """
 Scheduler Agent — Agent 4
-Schedule follow-up calendar events and send daily briefing email.
-Implementation: Day 4
+Schedules follow-up calendar events and delivers the HTML Daily Briefing via Calendar & Gmail FastMCP servers.
 """
 
-import os
+from __future__ import annotations
+
+import json
 from pathlib import Path
-from typing import List, Optional
-from google.adk.agents import Agent
+from typing import Any, List, Optional
+
+from google.adk.agents import LlmAgent
+from google.adk.agents.readonly_context import ReadonlyContext
+from google.adk.tools.mcp_tool import McpToolset
 from pydantic import BaseModel, Field
 
-from tools.calendar_tools import create_followup_schedule
-from tools.email_tools import send_briefing_email
+from agents.writer_agent import load_sdr_style
+from config import build_adk_gemini_model, get_settings
+from mcp_servers.factory import build_stdio_toolset
 
 
 class CalendarEventSchema(BaseModel):
@@ -23,89 +28,103 @@ class CalendarEventSchema(BaseModel):
 
 
 class SchedulerAgentOutputSchema(BaseModel):
-    scheduled_events: List[CalendarEventSchema] = Field(description="List of all scheduled calendar events")
-    briefing_sent: bool = Field(description="Status indicating if the Daily Briefing email was sent successfully")
-    briefing_recipient: str = Field(description="Recipient email address of the Daily Briefing report")
-    briefing_html_path: str = Field(description="Local file path to the generated HTML briefing report")
+    scheduled_events: List[CalendarEventSchema] = Field(
+        description="List of all scheduled calendar events across all leads"
+    )
+    briefing_sent: bool = Field(
+        description="Status indicating if the Daily Briefing email was sent/logged successfully"
+    )
+    briefing_recipient: str = Field(
+        description="Recipient email address of the Daily Briefing report"
+    )
+    briefing_html_path: str = Field(
+        description="File path to the generated HTML briefing report"
+    )
 
 
-# โหลด instruction prompt
-PROMPT_PATH = Path(__file__).parent.parent / "prompts" / "scheduler_agent_prompt.txt"
-with open(PROMPT_PATH, "r", encoding="utf-8") as f:
-    SCHEDULER_AGENT_INSTRUCTION = f.read()
-
-
-# โหลด ADK model จาก env หรือ default
-ADK_MODEL = os.getenv("ADK_MODEL", "gemini-3.1-flash-lite")
-
-
-# กำหนด tools สำหรับ Agent
-def scheduler_create_schedule_tool(lead_name: str, email_subject: str, deal_value: float) -> List[dict]:
-    """
-    Create a 4-step follow-up calendar schedule (Day 0, Day 3, Day 7, Day 14) in Google Calendar for this Lead.
-    
-    Args:
-        lead_name: Contact name of the Lead.
-        email_subject: Subject line of the introductory email.
-        deal_value: Expected deal value.
-        
-    Returns:
-        List of 4 scheduled calendar events as dictionaries.
-    """
-    return create_followup_schedule(lead_name, email_subject, deal_value)
-
-
-def scheduler_send_briefing_tool(html_content: str, recipient_email: str) -> bool:
-    """
-    Send the daily briefing HTML report to the user's (SDR) email and save it locally to data/briefing.html.
-    
-    Args:
-        html_content: Full HTML content of today's briefing report.
-        recipient_email: SDR recipient email address.
-        
-    Returns:
-        True if sent or simulated successfully.
-    """
-    try:
-        data_dir = Path("data")
-        data_dir.mkdir(exist_ok=True)
-        briefing_file = data_dir / "briefing.html"
-        with open(briefing_file, "w", encoding="utf-8") as f:
-            f.write(html_content)
-        print(f"   [File] Saved local briefing copy to: {briefing_file.absolute()}")
-    except Exception as e:
-        print(f"   [Warning] Failed to save local briefing HTML: {str(e)}")
-
-    return send_briefing_email(html_content, recipient_email)
-
-
-def scheduler_generate_html_briefing_tool(leads_data_json: str, sdr_name: str, style_description: str) -> str:
-    """
-    Generate a premium, formatted HTML Daily Briefing report from the compiled drafts and calendar schedules.
-    
-    Args:
-        leads_data_json: JSON string containing details of all Leads including research, email drafts, and calendar schedules.
-        sdr_name: Name of the SDR.
-        style_description: Writing style description of the SDR.
-        
-    Returns:
-        Formatted HTML content string.
-    """
-    import json
-    from tools.email_tools import generate_html_briefing
-    try:
-        drafts = json.loads(leads_data_json)
-        return generate_html_briefing(drafts, sdr_name, style_description)
-    except Exception as e:
-        return f"Error generating HTML briefing: {str(e)}"
-
-
-# Instantiate Scheduler Agent
-scheduler_agent = Agent(
-    name="scheduler_agent",
-    description="Agent for calendar follow-up scheduling and Daily Briefing delivery (Calendar Follow-up & Briefing Agent)",
-    model=ADK_MODEL,
-    instruction=SCHEDULER_AGENT_INSTRUCTION,
-    tools=[scheduler_create_schedule_tool, scheduler_send_briefing_tool, scheduler_generate_html_briefing_tool],
-    output_schema=SchedulerAgentOutputSchema
+PROMPT_PATH = (
+    Path(__file__).resolve().parent.parent / "prompts" / "scheduler_agent_prompt.txt"
 )
+SCHEDULER_AGENT_INSTRUCTION = PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def _safe_state_dict(state: Any, key: str) -> Any:
+    val = state.get(key) if hasattr(state, "get") else None
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except json.JSONDecodeError:
+            return val
+    return val
+
+
+def _build_scheduler_instruction(readonly_context: ReadonlyContext) -> str:
+    settings = get_settings()
+    state = readonly_context.state
+
+    ranked_leads = _safe_state_dict(state, "ranked_leads") or {}
+    company_research = _safe_state_dict(state, "company_research") or {}
+    email_drafts = _safe_state_dict(state, "email_drafts") or {}
+    sdr_profile = _safe_state_dict(state, "sdr_profile")
+
+    if not isinstance(sdr_profile, dict):
+        sdr_id = (
+            state.get("sdr_id") if hasattr(state, "get") else None
+        ) or settings.default_sdr_id
+        sdr_profile = load_sdr_style(str(sdr_id))
+
+    recipient_email = (
+        state.get("recipient_email") if hasattr(state, "get") else None
+    ) or settings.briefing_recipient_email
+    output_path = (
+        state.get("output_path") if hasattr(state, "get") else None
+    ) or settings.briefing_output_path
+
+    if not ranked_leads:
+        return SCHEDULER_AGENT_INSTRUCTION
+
+    return (
+        f"{SCHEDULER_AGENT_INSTRUCTION}\n\n"
+        f"--- Delivery & SDR Configuration ---\n"
+        f"- SDR Name: {sdr_profile.get('sdr_name')}\n"
+        f"- Style Description: {sdr_profile.get('style_description')}\n"
+        f"- Recipient Email: {recipient_email}\n"
+        f"- Output HTML Path: {output_path}\n\n"
+        f"--- Ranked Leads (from CRM Agent) ---\n"
+        f"{json.dumps(ranked_leads, ensure_ascii=False, indent=2)}\n\n"
+        f"--- Company Research (from Research Agent) ---\n"
+        f"{json.dumps(company_research, ensure_ascii=False, indent=2)}\n\n"
+        f"--- Email Drafts (from Writer Agent) ---\n"
+        f"{json.dumps(email_drafts, ensure_ascii=False, indent=2)}\n\n"
+        f"Execute now:\n"
+        f"1. Call `create_followup_schedule(lead_name, email_subject, deal_value)` for every lead.\n"
+        f"2. Call `generate_and_save_briefing(leads_data_json, sdr_name={json.dumps(sdr_profile.get('sdr_name', 'SDR'))}, "
+        f"style_description={json.dumps(sdr_profile.get('style_description', ''))}, "
+        f"output_path={json.dumps(str(output_path))})`.\n"
+        f"3. Call `send_briefing_from_file(html_path=<returned html_path>, recipient_email={json.dumps(str(recipient_email))})`.\n"
+        f"4. Return SchedulerAgentOutputSchema JSON."
+    )
+
+
+def create_scheduler_agent(
+    model: Optional[str] = None,
+    calendar_toolset: Optional[McpToolset] = None,
+    gmail_toolset: Optional[McpToolset] = None,
+) -> tuple[LlmAgent, list[McpToolset]]:
+    """Create a Scheduler Agent wired to both Calendar and Gmail FastMCP servers."""
+    resolved_model = build_adk_gemini_model(model)
+    cal_ts = calendar_toolset or build_stdio_toolset("mcp_servers.calendar_server")
+    gmail_ts = gmail_toolset or build_stdio_toolset("mcp_servers.gmail_server")
+    agent = LlmAgent(
+        name="scheduler_agent",
+        description="Agent for scheduling Google Calendar follow-ups and delivering Daily Briefings via MCP.",
+        model=resolved_model,
+        instruction=_build_scheduler_instruction,
+        tools=[cal_ts, gmail_ts],
+        output_schema=SchedulerAgentOutputSchema,
+        output_key="scheduler_result",
+    )
+    return agent, [cal_ts, gmail_ts]
+
+
+scheduler_agent, scheduler_mcp_toolsets = create_scheduler_agent()

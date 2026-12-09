@@ -4,16 +4,16 @@
   "style_description": "Professional style, very polite, structured, and primarily refers to business value statistics or numerical business value metrics. Often starts with 'Dear [Name],' and ends with 'Best regards,' or 'Respectfully yours,'.",
   "past_emails": [
     {
-      "subject": "IT Cost Optimization and Cloud Management Opportunities for TechCorp",
-      "body": "Dear Alice,\n\nI have been following TechCorp Inc's cloud infrastructure performance and found that our automation platform can help reduce data engineering costs by an average of 30% within the first quarter post-deployment.\n\nI would like to invite you for a brief call to present comparative statistics this Thursday at 10:00 AM. Would you be available?\n\nBest regards,\nSomchai\nBusiness Development Department"
+      "subject": "Enterprise Revenue Operations Optimization for Stripe",
+      "body": "Dear Alice,\n\nI have been following Stripe's global billing infrastructure expansion and found that our automation platform can help reduce manual revenue operations overhead by an average of 30% within the first quarter post-deployment.\n\nI would like to invite you for a brief call to present comparative ROI statistics this Thursday at 10:00 AM. Would you be available?\n\nBest regards,\nSomchai\nBusiness Development Department"
     },
     {
-      "subject": "Network Data Security Performance Evaluation for Shield Tech",
-      "body": "Dear Steve,\n\nFollowing the announcement of the new network security standards for government contractors, we have developed a real-time authentication and threat monitoring system which has improved threat response speed by 40% according to recent industry reports.\n\nI would like to propose a preliminary performance analysis report for Shield Tech's system security. If you are available for a brief walkthrough via stream this Wednesday, we would be delighted to connect.\n\nBest regards,\nSomchai\nBusiness Development Department"
+      "subject": "Observability Triage Efficiency Benchmark for Datadog",
+      "body": "Dear Charlie,\n\nFollowing Datadog's recent enterprise observability launches, we have developed an AI-assisted triage workflow that has improved incident response speed by 40% across comparable cloud monitoring teams.\n\nI would like to propose a preliminary performance evaluation for Datadog's enterprise operations group. If you are available for a brief walkthrough this Wednesday, we would be delighted to connect.\n\nBest regards,\nSomchai\nBusiness Development Department"
     },
     {
-      "subject": "Apex Finance Transaction Stability Performance Report",
-      "body": "Dear Evan,\n\nIn light of Apex Finance's exponential growth in digital transactions, we have assisted similar financial institutions in managing security and enhancing data transmission stability using AI Agents, which has reduced system errors by 25%.\n\nIf you are available for a brief discussion to walk through the return on investment (ROI) report, I am ready to meet at your convenience.\n\nBest regards,\nSomchai\nBusiness Development Department"
+      "subject": "Snowflake Data Pipeline Governance Performance Report",
+      "body": "Dear Evan,\n\nIn light of Snowflake's rapid growth in enterprise AI data workloads, we have assisted similar cloud data platforms in automating compliance tracking, which has reduced manual reporting errors by 25%.\n\nIf you are available for a brief discussion to review the return on investment (ROI) report, I am ready to meet at your convenience.\n\nBest regards,\nSomchai\nBusiness Development Department"
     }
   ]
 }
