@@ -12,7 +12,7 @@
 
 - **Full Recorded Walkthrough (MP4):** [`docs/assets/dealpilot_demo.mp4`](docs/assets/dealpilot_demo.mp4)
 - **3-Minute Presentation Script:** [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md)
-- **Cloud Run Live URL:** `https://<your-cloud-run-service>.a.run.app` *(replace after `gcloud run deploy`; health probe at `/health`)*
+- **Cloud Run Live URL:**  *Containerized & Cloud Run-ready (see Deployment section; includes /health probe)*
 
 | Pipeline Runner (PII-Masked Streaming Logs) | Generated Daily Sales Briefing |
 | :---: | :---: |
