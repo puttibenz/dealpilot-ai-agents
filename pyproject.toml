@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Production-ready multi-agent AI sales assistant delivering personalized Daily Sales Briefings via Google ADK and FastMCP."
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 authors = [
     { name = "DealPilot Contributors" },
 ]

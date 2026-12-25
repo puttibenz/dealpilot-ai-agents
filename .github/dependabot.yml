@@ -13,10 +13,17 @@ updates:
       - "dependencies"
       - "python"
     groups:
+      opentelemetry:
+        patterns:
+          - "opentelemetry-*"
       python-minor-and-patch:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Major mcp v2 upgrade requires explicit API migration testing
+      - dependency-name: "mcp"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
