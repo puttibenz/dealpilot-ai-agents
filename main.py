@@ -1,7 +1,14 @@
 """
-DealPilot Unified CLI Entry Point
-Runs the 4-Agent Sequential Pipeline (CRM -> Research -> Writer -> Scheduler)
-via Google ADK SequentialAgent + FastMCP stdio servers.
+DealPilot Production CLI & Job Execution Entry Point.
+Executes the 4-stage Hybrid Deterministic ADK SequentialAgent pipeline
+(DeterministicCRM -> Research -> Writer -> DeterministicBriefing) with:
+- UUID run IDs & OpenTelemetry / monotonic per-agent telemetry
+- Runtime timeout (`pipeline_timeout_seconds`) and LLM call/cost budgets
+- Zero global `os.environ` mutations
+- Strict Pydantic validation across all 4 stages
+- Redacted `--metrics-out` exports (never writing raw prospect PII to disk)
+- Graceful SIGINT/SIGTERM cancellation and MCP toolset teardown
+- Reusable `run_pipeline_job` entrypoint for `worker.py` and Cloud Tasks
 """
 
 from __future__ import annotations
@@ -9,37 +16,56 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
+import signal
 import sys
-import time
-from contextlib import AsyncExitStack
-from datetime import datetime
+import threading
+import uuid
+from collections.abc import Coroutine
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from google.adk.runners import Runner
+from google.adk.runners import RunConfig, Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from pydantic import ValidationError
 
+from agents.callbacks import PipelineTelemetry, safe_state_dict
 from agents.orchestrator import create_orchestrator
 from agents.writer_agent import load_sdr_style
 from config import PROJECT_ROOT, get_settings
-from mcp_servers.factory import close_toolsets
-from utils.logging import mask_pii
+from mcp_servers.factory import close_toolsets, resolve_data_path
+from models.schemas import (
+    CRMAgentOutput,
+    PipelineRunStatus,
+    ResearchAgentOutput,
+    RunMetrics,
+    SchedulerAgentOutput,
+    WriterAgentOutput,
+)
+from security.paths import validate_identifier
+from security.policies import assert_briefing_recipient_allowed
+from utils.logging import (
+    clear_log_context,
+    log_error,
+    log_info,
+    log_warning,
+    mask_pii,
+    set_log_context,
+)
 
-try:
-    sys.stdout.reconfigure(encoding="utf-8")
-except Exception:
-    pass
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, OSError, ValueError) as exc:
+        log_warning("Could not reconfigure stdout to UTF-8: %s", exc)
 
 
-STEP_LABELS = {
-    "crm_agent": "[Step 1] Ranking CRM leads via CRM Agent (CRM MCP)...",
-    "research_agent": "[Step 2] Researching prospect companies via Research Agent (Web Search MCP)...",
+STEP_LABELS: dict[str, str] = {
+    "crm_agent": "[Step 1] Ranking CRM leads via Deterministic CRM Stage...",
+    "research_agent": "[Step 2] Researching prospect companies via Research Agent...",
     "writer_agent": "[Step 3] Drafting persona-matched outreach emails via Writer Agent...",
-    "scheduler_agent": "[Step 4] Scheduling calendar cadences & delivering briefing via Scheduler Agent (Calendar + Gmail MCP)...",
+    "scheduler_agent": "[Step 4] Generating Daily Briefing & queuing HITL approvals via Deterministic Briefing Stage...",
 }
 
 
@@ -47,79 +73,199 @@ def _safe_print(msg: str) -> None:
     print(mask_pii(msg), flush=True)
 
 
-def _extract_mcp_text(result: Any) -> Any:
-    """Parse JSON or text payload returned by an MCP ClientSession.call_tool()."""
-    if getattr(result, "structuredContent", None) is not None:
-        sc = result.structuredContent
-        if isinstance(sc, dict) and list(sc.keys()) == ["result"]:
-            return sc["result"]
-        return sc
+def _validate_all_stage_outputs(
+    final_state: dict[str, Any],
+) -> tuple[
+    CRMAgentOutput,
+    ResearchAgentOutput,
+    WriterAgentOutput,
+    SchedulerAgentOutput,
+]:
+    """Validate all 4 stage outputs against their canonical Pydantic v2 schemas."""
+    ranked_raw = safe_state_dict(final_state, "ranked_leads")
+    research_raw = safe_state_dict(final_state, "company_research")
+    drafts_raw = safe_state_dict(final_state, "email_drafts")
+    scheduler_raw = safe_state_dict(final_state, "scheduler_result")
 
-    chunks = []
-    for content in getattr(result, "content", []) or []:
-        text = getattr(content, "text", None)
-        if text:
-            chunks.append(text)
-    if not chunks:
-        return None
-    if len(chunks) == 1:
-        try:
-            return json.loads(chunks[0])
-        except json.JSONDecodeError:
-            return chunks[0]
-    parsed_items = []
-    for chunk in chunks:
-        try:
-            parsed_items.append(json.loads(chunk))
-        except json.JSONDecodeError:
-            parsed_items.append(chunk)
-    return parsed_items
+    missing = [
+        name
+        for name, val in (
+            ("ranked_leads", ranked_raw),
+            ("company_research", research_raw),
+            ("email_drafts", drafts_raw),
+            ("scheduler_result", scheduler_raw),
+        )
+        if val is None
+    ]
+    if missing:
+        raise RuntimeError(f"Pipeline completed with missing stage output(s): {', '.join(missing)}")
+
+    try:
+        crm_out = CRMAgentOutput.model_validate(ranked_raw)
+        research_out = ResearchAgentOutput.model_validate(research_raw)
+        writer_out = WriterAgentOutput.model_validate(drafts_raw)
+        scheduler_out = SchedulerAgentOutput.model_validate(scheduler_raw)
+    except ValidationError as exc:
+        raise RuntimeError(
+            f"Pipeline stage output failed Pydantic schema validation: {exc}"
+        ) from exc
+
+    return crm_out, research_out, writer_out, scheduler_out
 
 
-def _normalize_state_value(val: Any) -> Any:
-    if isinstance(val, str):
-        stripped = val.strip()
-        if stripped.startswith("{") or stripped.startswith("["):
-            try:
-                return json.loads(stripped)
-            except json.JSONDecodeError:
-                return val
-    return val
+def build_redacted_metrics_export(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    Construct a PII-free JSON payload for `--metrics-out` containing ONLY
+    validated `RunMetrics` and aggregate stage status counts.
+    Never includes prospect emails, contact names, CRM notes, or email bodies.
+    """
+    metrics_raw = result.get("metrics") or {}
+    run_metrics = RunMetrics.model_validate(metrics_raw)
+    stage_counts = dict(result.get("stage_counts") or {})
+    return {
+        "run_id": run_metrics.run_id,
+        "status": result.get("status", PipelineRunStatus.COMPLETED.value),
+        "sdr_id": run_metrics.sdr_id,
+        "model": result.get("model", ""),
+        "dry_run": bool(result.get("dry_run", False)),
+        "use_mcp": bool(result.get("use_mcp", False)),
+        "stage_schema_valid": bool(result.get("stage_schema_valid", True)),
+        "stage_counts": stage_counts,
+        "briefing_sent": bool(result.get("briefing_sent", False)),
+        "briefing_mode": str(result.get("briefing_mode", "mock")),
+        "pending_approvals_count": len(result.get("pending_approval_ids") or []),
+        "guardrail_warnings_count": len(result.get("guardrail_warnings") or []),
+        "metrics": run_metrics.model_dump(mode="json"),
+        "timestamp": result.get("timestamp", datetime.now(UTC).isoformat()),
+    }
 
 
 async def run_live_adk_pipeline(
     sdr_id: str,
-    csv_path: str,
+    csv_path: str | None,
     top_n: int,
     output_path: str,
     recipient_email: str,
-    model: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Execute the full 4-agent ADK SequentialAgent pipeline with real FastMCP servers."""
+    model: str | None = None,
+    *,
+    run_id: str | None = None,
+    search_mode: str | None = None,
+    integration_mode: str | None = None,
+    dry_run: bool = False,
+    auto_send_briefing: bool | None = None,
+    use_mcp: bool = False,
+    crm_backend: str | None = None,
+    allowed_output_dir: Path | None = None,
+    db_session: Any = None,
+    crm_repository: Any = None,
+    artifact_store: Any = None,
+    research_agent_override: Any = None,
+    writer_agent_override: Any = None,
+    timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """
+    Execute the 4-stage Hybrid Deterministic ADK SequentialAgent pipeline
+    with runtime budget guards, timeout enforcement, telemetry callbacks,
+    and guaranteed MCP toolset cleanup.
+    """
     settings = get_settings()
-    resolved_model = model or settings.adk_model
-    api_key = settings.google_api_key or os.getenv("GOOGLE_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError(
-            "GOOGLE_API_KEY is not configured. Set it in .env / Secret Manager or run with --demo-mode."
+    resolved_run_id = (run_id or uuid.uuid4().hex).strip()
+    resolved_sdr_id = validate_identifier(sdr_id, field_name="sdr_id")
+
+    if isinstance(top_n, bool) or int(top_n) < 1:
+        raise ValueError(f"top_n must be >= 1 (got {top_n!r}).")
+    resolved_top_n = int(top_n)
+
+    validated_recipient = assert_briefing_recipient_allowed(
+        recipient_email,
+        settings.allowed_briefing_domains,
+        app_env=settings.app_env,
+    )
+
+    if artifact_store is None and settings.artifact_backend != "gcs":
+        resolved_output = str(
+            resolve_data_path(
+                output_path,
+                allowed_dir=allowed_output_dir or (PROJECT_ROOT / "data"),
+                allowed_suffixes=(".html",),
+            )
         )
+    else:
+        resolved_output = output_path
 
-    sdr_profile = load_sdr_style(sdr_id)
-    pipeline, toolsets = create_orchestrator(model=resolved_model)
-    session_service = InMemorySessionService()
+    resolved_model = (model or settings.adk_model).strip()
+    resolved_search_mode = (search_mode or settings.search_mode).strip().lower()
+    resolved_integration_mode = (integration_mode or settings.integration_mode).strip().lower()
+    resolved_auto_send = (
+        settings.auto_send_briefing if auto_send_briefing is None else bool(auto_send_briefing)
+    )
+    resolved_timeout = (
+        float(timeout_seconds)
+        if timeout_seconds is not None
+        else float(settings.pipeline_timeout_seconds)
+    )
 
-    initial_state = {
-        "csv_path": csv_path,
-        "top_n": top_n,
-        "sdr_id": sdr_id,
-        "sdr_profile": sdr_profile,
-        "recipient_email": recipient_email,
-        "output_path": output_path,
+    using_all_overrides = research_agent_override is not None and writer_agent_override is not None
+    if not using_all_overrides:
+        has_api_key = bool(settings.google_api_key_value)
+        if not has_api_key and not settings.google_genai_use_vertexai:
+            raise RuntimeError(
+                "GOOGLE_API_KEY is not configured (and GOOGLE_GENAI_USE_VERTEXAI=false). "
+                "Set GOOGLE_API_KEY in .env / Secret Manager or run scripts/demo_pipeline.py."
+            )
+
+    sdr_profile = load_sdr_style(resolved_sdr_id)
+
+    telemetry = PipelineTelemetry(
+        run_id=resolved_run_id,
+        sdr_id=resolved_sdr_id,
+        model_name=resolved_model,
+        max_llm_calls=settings.max_llm_calls,
+        max_run_cost_usd=settings.max_run_cost_usd,
+        settings=settings,
+    )
+
+    mcp_env_overrides: dict[str, str] = {
+        "SEARCH_MODE": resolved_search_mode,
+        "INTEGRATION_MODE": resolved_integration_mode,
     }
-    session_id = f"dealpilot_{int(time.time())}"
+
+    pipeline, toolsets = create_orchestrator(
+        model=resolved_model if model is not None else None,
+        use_mcp=use_mcp,
+        telemetry=telemetry,
+        db_session=db_session,
+        crm_repository=crm_repository,
+        artifact_store=artifact_store,
+        research_agent_override=research_agent_override,
+        writer_agent_override=writer_agent_override,
+        mcp_env_overrides=mcp_env_overrides,
+    )
+
+    session_service = InMemorySessionService()
+    initial_state: dict[str, Any] = {
+        "run_id": resolved_run_id,
+        "top_n": resolved_top_n,
+        "sdr_id": resolved_sdr_id,
+        "sdr_profile": sdr_profile,
+        "recipient_email": validated_recipient,
+        "output_path": resolved_output,
+        "search_mode": resolved_search_mode,
+        "integration_mode": resolved_integration_mode,
+        "dry_run": bool(dry_run),
+        "auto_send_briefing": resolved_auto_send,
+    }
+    if csv_path is not None and str(csv_path).strip():
+        initial_state["csv_path"] = str(csv_path)
+    if crm_backend is not None and str(crm_backend).strip():
+        initial_state["crm_backend"] = str(crm_backend).strip().lower()
+    if allowed_output_dir is not None:
+        initial_state["allowed_output_dir"] = str(allowed_output_dir)
+
+    session_id = f"dealpilot_{resolved_run_id}"
     await session_service.create_session(
         app_name="dealpilot_orchestrator",
-        user_id=sdr_id,
+        user_id=resolved_sdr_id,
         session_id=session_id,
         state=initial_state,
     )
@@ -135,388 +281,330 @@ async def run_live_adk_pipeline(
         parts=[
             types.Part(
                 text=(
-                    f"Run the end-to-end DealPilot Daily Sales Briefing pipeline for SDR '{sdr_id}' "
-                    f"using CRM file '{csv_path}' (top {top_n} leads), save HTML to '{output_path}', "
-                    f"and deliver briefing to '{recipient_email}'."
+                    f"Run the DealPilot Daily Sales Briefing pipeline "
+                    f"(run_id={resolved_run_id}, sdr={resolved_sdr_id}, top_n={resolved_top_n}, "
+                    f"dry_run={dry_run})."
                 )
             )
         ],
     )
+    run_config = RunConfig(max_llm_calls=settings.max_llm_calls)
 
-    agent_metrics: Dict[str, Dict[str, Any]] = {
-        name: {
-            "agent_name": name,
-            "latency_ms": 0.0,
-            "prompt_tokens": 0,
-            "candidates_tokens": 0,
-            "total_tokens": 0,
-            "estimated_cost_usd": 0.0,
-            "mcp_tool_calls": 0,
-            "mcp_tool_names": [],
-        }
-        for name in ("crm_agent", "research_agent", "writer_agent", "scheduler_agent")
-    }
+    set_log_context(run_id=resolved_run_id)
+    log_info(
+        "Starting DealPilot Hybrid Deterministic Pipeline "
+        "(run_id=%s, model=%s, sdr=%s, use_mcp=%s, dry_run=%s).",
+        resolved_run_id,
+        resolved_model,
+        resolved_sdr_id,
+        use_mcp,
+        dry_run,
+    )
+    _safe_print(
+        f"Starting DealPilot Pipeline (run_id={resolved_run_id}, model={resolved_model}, "
+        f"sdr={resolved_sdr_id}, use_mcp={use_mcp}, dry_run={dry_run})"
+    )
 
-    active_agent: Optional[str] = None
-    active_started = time.perf_counter()
-    pipeline_started = active_started
+    seen_agents: set[str] = set()
 
-    _safe_print(f"Starting DealPilot SequentialAgent Pipeline (model={resolved_model}, sdr={sdr_id})")
-
-    try:
+    async def _drive_runner() -> None:
         async for event in runner.run_async(
-            user_id=sdr_id,
+            user_id=resolved_sdr_id,
             session_id=session_id,
             new_message=user_message,
+            run_config=run_config,
         ):
             author = getattr(event, "author", None)
-            if author in agent_metrics and author != active_agent:
-                now = time.perf_counter()
-                if active_agent in agent_metrics:
-                    agent_metrics[active_agent]["latency_ms"] += round(
-                        (now - active_started) * 1000.0, 2
-                    )
-                active_agent = author
-                active_started = now
-                if author in STEP_LABELS:
-                    _safe_print(STEP_LABELS[author])
+            if author in STEP_LABELS and author not in seen_agents:
+                seen_agents.add(author)
+                _safe_print(STEP_LABELS[author])
+                if db_session is not None:
+                    try:
+                        from db.session import append_run_log
 
-            target_key = author if author in agent_metrics else active_agent
-            if target_key:
-                usage = getattr(event, "usage_metadata", None)
-                if usage:
-                    p_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
-                    c_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
-                    t_tok = int(getattr(usage, "total_token_count", 0) or (p_tok + c_tok))
-                    agent_metrics[target_key]["prompt_tokens"] += p_tok
-                    agent_metrics[target_key]["candidates_tokens"] += c_tok
-                    agent_metrics[target_key]["total_tokens"] += t_tok
+                        append_run_log(db_session, resolved_run_id, "INFO", STEP_LABELS[author])
+                    except Exception as exc:
+                        log_warning("Failed to append DB stage log: %s", exc)
 
-                if hasattr(event, "get_function_calls"):
-                    fcalls = event.get_function_calls() or []
-                    for fc in fcalls:
-                        fc_name = getattr(fc, "name", "")
-                        if fc_name and fc_name != "set_model_response":
-                            agent_metrics[target_key]["mcp_tool_calls"] += 1
-                            agent_metrics[target_key]["mcp_tool_names"].append(fc_name)
+            if hasattr(event, "get_function_calls") and author:
+                for fc in event.get_function_calls() or []:
+                    fc_name = getattr(fc, "name", "")
+                    if fc_name and fc_name != "set_model_response" and use_mcp:
+                        telemetry.record_tool_call(str(author), str(fc_name))
 
-        now = time.perf_counter()
-        if active_agent in agent_metrics:
-            agent_metrics[active_agent]["latency_ms"] += round(
-                (now - active_started) * 1000.0, 2
-            )
+    run_error: BaseException | None = None
+    try:
+        await asyncio.wait_for(_drive_runner(), timeout=resolved_timeout)
+    except TimeoutError as exc:
+        run_error = exc
+        raise TimeoutError(
+            f"DealPilot pipeline exceeded timeout of {resolved_timeout:.1f}s "
+            f"(run_id={resolved_run_id})."
+        ) from exc
+    except BaseException as exc:
+        run_error = exc
+        raise
     finally:
+        telemetry.finish_all_spans(error=run_error)
         await close_toolsets(toolsets)
-
-    total_latency_ms = round((time.perf_counter() - pipeline_started) * 1000.0, 2)
-    for m in agent_metrics.values():
-        m["estimated_cost_usd"] = settings.estimate_cost_usd(
-            resolved_model, m["prompt_tokens"], m["candidates_tokens"]
-        )
+        clear_log_context()
 
     final_session = await session_service.get_session(
         app_name="dealpilot_orchestrator",
-        user_id=sdr_id,
+        user_id=resolved_sdr_id,
         session_id=session_id,
     )
-    final_state = final_session.state if final_session else {}
+    final_state = dict(final_session.state) if final_session and final_session.state else {}
 
-    return {
-        "mode": "live",
-        "model": resolved_model,
-        "sdr_id": sdr_id,
-        "sdr_profile": sdr_profile,
-        "ranked_leads": _normalize_state_value(final_state.get("ranked_leads")),
-        "company_research": _normalize_state_value(final_state.get("company_research")),
-        "email_drafts": _normalize_state_value(final_state.get("email_drafts")),
-        "scheduler_result": _normalize_state_value(final_state.get("scheduler_result")),
-        "output_path": output_path,
-        "recipient_email": recipient_email,
-        "telemetry": {
-            "total_latency_ms": total_latency_ms,
-            "agents": agent_metrics,
-        },
-        "timestamp": datetime.now().isoformat(),
-    }
+    crm_out, research_out, writer_out, scheduler_out = _validate_all_stage_outputs(final_state)
 
-
-def _build_demo_draft(
-    lead: Dict[str, Any], research: Dict[str, Any], sdr_profile: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Generate a deterministic, persona-faithful draft grounded in MCP research output."""
-    sdr_id = sdr_profile.get("sdr_id", "sdr_001")
-    sdr_name = sdr_profile.get("sdr_name", "Somchai")
-    first_name = str(lead.get("name", "there")).split()[0]
-    company = str(lead.get("company", "your team"))
-    news_list = research.get("recent_news") or [f"{company}'s latest platform growth"]
-    pain_list = research.get("pain_points") or ["manual workflow bottlenecks"]
-    lead_news = str(news_list[0])
-    primary_pain = str(pain_list[0]).rstrip(".")
-
-    if sdr_id == "sdr_002":
-        subject = f"Quick note on {company}'s latest news"[:60]
-        opening_hook = f"Saw the latest update about {company}—awesome momentum!"
-        body = (
-            f"Hi {first_name},\n\n"
-            f"{opening_hook} Specifically: {lead_news[:90]}.\n\n"
-            f"When scaling that fast, teams often run into {primary_pain.lower()}. "
-            f"We built AI agents that cut manual ops bottlenecks by 35% without adding headcount.\n\n"
-            f"Do you have 10 minutes for a quick chat this week? Let me know what day works!\n\n"
-            f"Talk soon,\n{sdr_name}"
-        )
-        notes = (
-            f"Casual persona (sdr_002): Hi greeting, news-led hook on {company}, "
-            f"concise pain-point bridge, 10-min chat CTA."
-        )
-    else:
-        subject = f"Operational Efficiency & ROI Proposal for {company}"[:60]
-        opening_hook = (
-            f"Following {company}'s recent momentum ({lead_news[:70]}), "
-            f"I wanted to share relevant benchmark metrics."
-        )
-        body = (
-            f"Dear {first_name},\n\n"
-            f"{opening_hook}\n\n"
-            f"Enterprise teams scaling at {company}'s pace commonly face {primary_pain.lower()}. "
-            f"Our multi-agent automation platform has helped comparable organizations reduce manual "
-            f"reporting overhead by 30% and accelerate response SLAs by 40% within Q1.\n\n"
-            f"I would welcome a brief 15-minute call this Thursday at 10:00 AM to review the ROI "
-            f"analysis. Would you be available?\n\n"
-            f"Best regards,\n{sdr_name}\nBusiness Development Department"
-        )
-        notes = (
-            f"Formal metrics-driven persona (sdr_001): Dear greeting, ROI statistics (30%/40%), "
-            f"research-grounded hook on {company}, structured closing."
-        )
-
-    return {
-        "lead_id": lead.get("id", ""),
-        "lead_name": lead.get("name", ""),
-        "company": company,
-        "subject": subject,
-        "body": body,
-        "opening_hook": opening_hook,
-        "personalization_notes": notes,
-    }
-
-
-async def run_mcp_demo_pipeline(
-    sdr_id: str,
-    csv_path: str,
-    top_n: int,
-    output_path: str,
-    recipient_email: str,
-) -> Dict[str, Any]:
-    """
-    Execute the full pipeline end-to-end across all 4 real FastMCP stdio servers
-    without calling external LLM APIs (for offline demos, Playwright recordings, and CI eval).
-    """
-    settings = get_settings()
-    sdr_profile = load_sdr_style(sdr_id)
-    pipeline_started = time.perf_counter()
-
-    server_env = dict(os.environ)
-    server_env["PYTHONUNBUFFERED"] = "1"
-    server_env["PYTHONPATH"] = str(PROJECT_ROOT)
-
-    agent_metrics: Dict[str, Dict[str, Any]] = {
-        name: {
-            "agent_name": name,
-            "latency_ms": 0.0,
-            "prompt_tokens": 0,
-            "candidates_tokens": 0,
-            "total_tokens": 0,
-            "estimated_cost_usd": 0.0,
-            "mcp_tool_calls": 0,
-            "mcp_tool_names": [],
-        }
-        for name in ("crm_agent", "research_agent", "writer_agent", "scheduler_agent")
-    }
-
-    _safe_print(
-        f"Starting DealPilot MCP Demo Pipeline (mode=demo, sdr={sdr_id}, search={settings.search_mode})"
+    run_metrics = telemetry.to_run_metrics()
+    telemetry_summary = telemetry.to_summary_dict()
+    pending_ids = list(scheduler_out.pending_approval_ids)
+    final_status = (
+        PipelineRunStatus.PENDING_APPROVAL.value
+        if pending_ids
+        else PipelineRunStatus.COMPLETED.value
     )
 
-    async def _open_mcp_session(
-        stack: AsyncExitStack, module_name: str
-    ) -> ClientSession:
-        params = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", module_name],
-            env=server_env,
-            cwd=str(PROJECT_ROOT),
-        )
-        read_stream, write_stream = await stack.enter_async_context(
-            stdio_client(params)
-        )
-        session = await stack.enter_async_context(
-            ClientSession(read_stream, write_stream)
-        )
-        await session.initialize()
-        return session
+    stage_counts = {
+        "ranked_leads": len(crm_out.ranked_leads),
+        "companies_researched": len(research_out.research_results),
+        "email_drafts": len(writer_out.drafts),
+        "scheduled_events": len(scheduler_out.scheduled_events),
+        "pending_approvals": len(pending_ids),
+    }
 
-    async with AsyncExitStack() as stack:
-        crm_session = await _open_mcp_session(stack, "mcp_servers.crm_server")
-        ws_session = await _open_mcp_session(stack, "mcp_servers.web_search_server")
-        cal_session = await _open_mcp_session(stack, "mcp_servers.calendar_server")
-        gmail_session = await _open_mcp_session(stack, "mcp_servers.gmail_server")
-
-        # Step 1: CRM MCP
-        _safe_print(STEP_LABELS["crm_agent"])
-        t0 = time.perf_counter()
-        crm_res = await crm_session.call_tool(
-            "fetch_and_rank_leads", {"filepath": csv_path, "top_n": top_n}
-        )
-        ranked_list = _extract_mcp_text(crm_res) or []
-        ranked_leads_payload = {"ranked_leads": ranked_list}
-        agent_metrics["crm_agent"]["latency_ms"] = round(
-            (time.perf_counter() - t0) * 1000.0, 2
-        )
-        agent_metrics["crm_agent"]["mcp_tool_calls"] = 1
-        agent_metrics["crm_agent"]["mcp_tool_names"] = ["fetch_and_rank_leads"]
-
-        # Step 2: Research MCP
-        _safe_print(STEP_LABELS["research_agent"])
-        t0 = time.perf_counter()
-        research_results: List[Dict[str, Any]] = []
-        seen_companies = set()
-        for item in ranked_list:
-            company = str(item.get("lead", {}).get("company", "")).strip()
-            if not company or company in seen_companies:
-                continue
-            seen_companies.add(company)
-            ws_res = await ws_session.call_tool("research_company", {"company": company})
-            res_dict = _extract_mcp_text(ws_res)
-            if isinstance(res_dict, dict):
-                research_results.append(res_dict)
-                agent_metrics["research_agent"]["mcp_tool_calls"] += 1
-                agent_metrics["research_agent"]["mcp_tool_names"].append(
-                    "research_company"
-                )
-        company_research_payload = {"research_results": research_results}
-        agent_metrics["research_agent"]["latency_ms"] = round(
-            (time.perf_counter() - t0) * 1000.0, 2
-        )
-
-        # Step 3: Writer (Persona-faithful local synthesis in demo mode)
-        _safe_print(STEP_LABELS["writer_agent"])
-        t0 = time.perf_counter()
-        research_by_company = {
-            str(r.get("company", "")).lower().strip(): r for r in research_results
-        }
-        drafts: List[Dict[str, Any]] = []
-        for item in ranked_list:
-            lead = item.get("lead", {})
-            c_key = str(lead.get("company", "")).lower().strip()
-            drafts.append(
-                _build_demo_draft(
-                    lead, research_by_company.get(c_key, {}), sdr_profile
-                )
-            )
-        email_drafts_payload = {"drafts": drafts}
-        agent_metrics["writer_agent"]["latency_ms"] = round(
-            (time.perf_counter() - t0) * 1000.0, 2
-        )
-
-        # Step 4: Scheduler (Calendar MCP + Gmail MCP)
-        _safe_print(STEP_LABELS["scheduler_agent"])
-        t0 = time.perf_counter()
-        draft_by_id = {d["lead_id"]: d for d in drafts}
-        briefing_items: List[Dict[str, Any]] = []
-        all_events: List[Dict[str, Any]] = []
-
-        for item in ranked_list:
-            lead = item.get("lead", {})
-            c_key = str(lead.get("company", "")).lower().strip()
-            draft = draft_by_id.get(lead.get("id", ""), {})
-            cal_res = await cal_session.call_tool(
-                "create_followup_schedule",
-                {
-                    "lead_name": lead.get("name", ""),
-                    "email_subject": draft.get("subject", "Follow-up"),
-                    "deal_value": float(lead.get("deal_value", 0.0)),
-                },
-            )
-            events = _extract_mcp_text(cal_res) or []
-            if isinstance(events, dict):
-                events = [events]
-            all_events.extend(events)
-            agent_metrics["scheduler_agent"]["mcp_tool_calls"] += 1
-            agent_metrics["scheduler_agent"]["mcp_tool_names"].append(
-                "create_followup_schedule"
-            )
-
-            briefing_items.append(
-                {
-                    "priority": item.get("priority"),
-                    "score": item.get("score"),
-                    "lead": lead,
-                    "research": research_by_company.get(c_key, {}),
-                    "email_draft": draft,
-                    "calendar_schedule": events,
-                }
-            )
-
-        gen_res = await gmail_session.call_tool(
-            "generate_and_save_briefing",
-            {
-                "leads_data_json": json.dumps(briefing_items, ensure_ascii=False),
-                "sdr_name": sdr_profile.get("sdr_name", "Somchai"),
-                "style_description": sdr_profile.get("style_description", ""),
-                "output_path": output_path,
-            },
-        )
-        gen_info = _extract_mcp_text(gen_res) or {}
-        saved_path = gen_info.get("html_path", output_path)
-        agent_metrics["scheduler_agent"]["mcp_tool_calls"] += 1
-        agent_metrics["scheduler_agent"]["mcp_tool_names"].append(
-            "generate_and_save_briefing"
-        )
-
-        send_res = await gmail_session.call_tool(
-            "send_briefing_from_file",
-            {"html_path": saved_path, "recipient_email": recipient_email},
-        )
-        send_info = _extract_mcp_text(send_res) or {}
-        agent_metrics["scheduler_agent"]["mcp_tool_calls"] += 1
-        agent_metrics["scheduler_agent"]["mcp_tool_names"].append(
-            "send_briefing_from_file"
-        )
-
-        scheduler_payload = {
-            "scheduled_events": all_events,
-            "briefing_sent": bool(send_info.get("sent", False)),
-            "briefing_recipient": recipient_email,
-            "briefing_html_path": str(saved_path),
-        }
-        agent_metrics["scheduler_agent"]["latency_ms"] = round(
-            (time.perf_counter() - t0) * 1000.0, 2
-        )
-
-    total_latency_ms = round((time.perf_counter() - pipeline_started) * 1000.0, 2)
     return {
-        "mode": "demo",
-        "model": "deterministic-mcp-demo",
-        "sdr_id": sdr_id,
+        "run_id": resolved_run_id,
+        "status": final_status,
+        "mode": "dry_run" if dry_run else "live",
+        "model": resolved_model,
+        "sdr_id": resolved_sdr_id,
         "sdr_profile": sdr_profile,
-        "ranked_leads": ranked_leads_payload,
-        "company_research": company_research_payload,
-        "email_drafts": email_drafts_payload,
-        "scheduler_result": scheduler_payload,
-        "output_path": str(saved_path),
-        "recipient_email": recipient_email,
-        "telemetry": {
-            "total_latency_ms": total_latency_ms,
-            "agents": agent_metrics,
-        },
-        "timestamp": datetime.now().isoformat(),
+        "dry_run": bool(dry_run),
+        "use_mcp": bool(use_mcp),
+        "stage_schema_valid": True,
+        "stage_counts": stage_counts,
+        "ranked_leads": crm_out.model_dump(mode="json"),
+        "company_research": research_out.model_dump(mode="json"),
+        "email_drafts": writer_out.model_dump(mode="json"),
+        "scheduler_result": scheduler_out.model_dump(mode="json"),
+        "output_path": scheduler_out.briefing_html_path,
+        "briefing_html_path": scheduler_out.briefing_html_path,
+        "briefing_artifact_uri": scheduler_out.briefing_html_path,
+        "briefing_sent": scheduler_out.briefing_sent,
+        "briefing_mode": scheduler_out.briefing_mode,
+        "pending_approval_ids": pending_ids,
+        "recipient_email": scheduler_out.briefing_recipient,
+        "prompt_hashes": dict(telemetry.prompt_hashes),
+        "guardrail_warnings": list(telemetry.guardrail_warnings),
+        "metrics": run_metrics.model_dump(mode="json"),
+        "telemetry": telemetry_summary,
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
 
-def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+async def run_pipeline_job(
+    run_id: str,
+    params: dict[str, Any],
+    *,
+    db_session: Any = None,
+    crm_repository: Any = None,
+    artifact_store: Any = None,
+    research_agent_override: Any = None,
+    writer_agent_override: Any = None,
+) -> dict[str, Any]:
+    """
+    Durable background job executor invoked by `worker.py` and Cloud Tasks
+    `/internal/tasks/execute`. Updates `PipelineRun` and `RunLog` rows when
+    `db_session` is supplied and returns validated outputs + redacted telemetry.
+    """
+    settings = get_settings()
+    resolved_run_id = (run_id or uuid.uuid4().hex).strip()
+    job_params = dict(params or {})
+
+    sdr_id = str(job_params.get("sdr_id") or settings.default_sdr_id)
+    raw_top_n = job_params.get("top_n", settings.default_top_n)
+    if isinstance(raw_top_n, bool):
+        raise ValueError(f"top_n must be an integer >= 1 (got {raw_top_n!r}).")
+    top_n = int(raw_top_n)
+    csv_path = job_params.get("csv_path")
+    output_path = str(
+        job_params.get("output_path")
+        or f"data/briefing_{sdr_id.replace('_', '')}_{resolved_run_id[:8]}.html"
+    )
+    recipient_email = str(job_params.get("recipient_email") or settings.briefing_recipient_email)
+    model = job_params.get("model")
+    search_mode = job_params.get("search_mode")
+    integration_mode = job_params.get("integration_mode")
+    dry_run = bool(job_params.get("dry_run", False))
+    auto_send_briefing = job_params.get("auto_send_briefing")
+    use_mcp = bool(job_params.get("use_mcp", False))
+    crm_backend = job_params.get("crm_backend")
+    timeout_seconds = job_params.get("timeout_seconds")
+    raw_allowed_dir = job_params.get("allowed_output_dir")
+    allowed_output_dir = Path(str(raw_allowed_dir)) if raw_allowed_dir else None
+
+    run_record: Any = None
+    if db_session is not None:
+        from db.models import PipelineRun, utcnow
+        from db.session import append_run_log
+
+        run_record = db_session.get(PipelineRun, resolved_run_id)
+        if run_record is not None:
+            run_record.status = PipelineRunStatus.RUNNING.value
+            if run_record.started_at is None:
+                run_record.started_at = utcnow()
+            db_session.flush()
+        append_run_log(
+            db_session,
+            resolved_run_id,
+            "INFO",
+            f"Starting pipeline job (sdr_id={sdr_id}, top_n={top_n}, dry_run={dry_run}).",
+        )
+
+    try:
+        result = await run_live_adk_pipeline(
+            sdr_id=sdr_id,
+            csv_path=str(csv_path) if csv_path else None,
+            top_n=top_n,
+            output_path=output_path,
+            recipient_email=recipient_email,
+            model=str(model) if model else None,
+            run_id=resolved_run_id,
+            search_mode=str(search_mode) if search_mode else None,
+            integration_mode=str(integration_mode) if integration_mode else None,
+            dry_run=dry_run,
+            auto_send_briefing=auto_send_briefing,
+            use_mcp=use_mcp,
+            crm_backend=str(crm_backend) if crm_backend else None,
+            allowed_output_dir=allowed_output_dir,
+            db_session=db_session,
+            crm_repository=crm_repository,
+            artifact_store=artifact_store,
+            research_agent_override=research_agent_override,
+            writer_agent_override=writer_agent_override,
+            timeout_seconds=float(timeout_seconds) if timeout_seconds is not None else None,
+        )
+    except asyncio.CancelledError:
+        if db_session is not None:
+            from db.models import utcnow
+            from db.session import append_run_log
+
+            if run_record is not None:
+                run_record.status = PipelineRunStatus.CANCELLED.value
+                run_record.finished_at = utcnow()
+                db_session.flush()
+            append_run_log(
+                db_session,
+                resolved_run_id,
+                "WARNING",
+                "Pipeline job was cancelled.",
+            )
+        raise
+    except Exception as exc:
+        redacted_err = mask_pii(str(exc))
+        if db_session is not None:
+            from db.models import utcnow
+            from db.session import append_run_log
+
+            if run_record is not None:
+                run_record.status = PipelineRunStatus.FAILED.value
+                run_record.error_message = redacted_err
+                run_record.finished_at = utcnow()
+                db_session.flush()
+            append_run_log(
+                db_session,
+                resolved_run_id,
+                "ERROR",
+                f"Pipeline job failed: {redacted_err}",
+            )
+        raise
+
+    if db_session is not None:
+        from db.models import utcnow
+        from db.session import append_run_log
+
+        if run_record is not None:
+            run_record.status = str(result["status"])
+            run_record.briefing_artifact_uri = str(result["briefing_artifact_uri"])
+            run_record.metrics_json = json.dumps(result["metrics"], ensure_ascii=False, default=str)
+            run_record.prompt_hashes_json = json.dumps(
+                result["prompt_hashes"], ensure_ascii=False, default=str
+            )
+            trace_id = (result.get("telemetry") or {}).get("trace_id")
+            if trace_id and not run_record.trace_id:
+                run_record.trace_id = str(trace_id)
+            run_record.finished_at = utcnow()
+            db_session.flush()
+        append_run_log(
+            db_session,
+            resolved_run_id,
+            "INFO",
+            f"Pipeline job completed with status={result['status']} "
+            f"(approvals={len(result['pending_approval_ids'])}, "
+            f"briefing_mode={result['briefing_mode']}).",
+        )
+
+    return result
+
+
+async def _run_with_signal_handling(coro: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
+    """
+    Run an async pipeline coroutine with SIGINT/SIGTERM handlers that cleanly cancel
+    the active task so `finally` blocks close MCP toolsets and flush telemetry spans.
+    """
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(coro)
+    installed_posix: list[int] = []
+    installed_win: list[tuple[int, Any]] = []
+
+    def _request_cancel(sig_name: str) -> None:
+        log_warning("Received %s; cancelling DealPilot pipeline cleanly...", sig_name)
+        if not task.done():
+            task.cancel()
+
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    if is_main_thread:
+        for sig_name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, sig_name, None)
+            if sig is None:
+                continue
+            try:
+                loop.add_signal_handler(sig, _request_cancel, sig_name)
+                installed_posix.append(sig)
+            except (NotImplementedError, RuntimeError, OSError, ValueError):
+                try:
+                    prev = signal.getsignal(sig)
+
+                    def _sync_handler(_signum: int, _frame: Any, _name: str = sig_name) -> None:
+                        loop.call_soon_threadsafe(_request_cancel, _name)
+
+                    signal.signal(sig, _sync_handler)
+                    installed_win.append((sig, prev))
+                except (OSError, ValueError):
+                    pass
+
+    try:
+        return await task
+    finally:
+        for sig in installed_posix:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, OSError, ValueError):
+                pass
+        for sig, prev in installed_win:
+            try:
+                signal.signal(sig, prev)
+            except (OSError, ValueError):
+                pass
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     settings = get_settings()
     parser = argparse.ArgumentParser(
-        description="DealPilot Multi-Agent Sales Briefing CLI (ADK SequentialAgent + FastMCP)"
+        description="DealPilot Production Sales Briefing CLI (Hybrid Deterministic ADK Pipeline)"
     )
     parser.add_argument(
         "--sdr-id",
@@ -528,19 +616,19 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--csv",
         type=str,
         default=settings.crm_csv_path,
-        help="Path to CRM CSV data file",
+        help="Path to CRM CSV data file (contained within data/)",
     )
     parser.add_argument(
         "--top-n",
         type=int,
         default=settings.default_top_n,
-        help="Number of top prioritized leads to process",
+        help="Number of top prioritized leads to process (must be >= 1)",
     )
     parser.add_argument(
         "--output",
         type=str,
         default=settings.briefing_output_path,
-        help="Destination path for generated HTML briefing report",
+        help="Destination path for generated HTML briefing report (contained within data/)",
     )
     parser.add_argument(
         "--recipient-email",
@@ -552,13 +640,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--search-mode",
         choices=["auto", "live", "mock"],
         default=settings.search_mode,
-        help="Web search mode override for Research MCP server",
+        help="Web search mode override passed via session state (no env mutation)",
     )
     parser.add_argument(
         "--integration-mode",
         choices=["auto", "live", "mock"],
         default=settings.integration_mode,
-        help="Google Calendar/Gmail integration mode override",
+        help="Google integration mode override passed via session state (no env mutation)",
     )
     parser.add_argument(
         "--model",
@@ -567,74 +655,127 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help="Override Gemini model name (defaults to config.ADK_MODEL)",
     )
     parser.add_argument(
-        "--demo-mode",
+        "--dry-run",
         action="store_true",
-        help="Run deterministic local synthesis over real FastMCP stdio servers (no LLM API key required)",
+        help="Validate pipeline and render briefing without sending outbound emails or mutating external systems",
+    )
+    parser.add_argument(
+        "--use-mcp",
+        action="store_true",
+        help="Wire Research Agent via the pruned Web Search FastMCP stdio server instead of in-process cached async tool",
+    )
+    parser.add_argument(
+        "--no-send-briefing",
+        action="store_true",
+        help="Generate HTML briefing artifact without emailing the Daily Briefing to the SDR",
     )
     parser.add_argument(
         "--metrics-out",
         type=str,
         default="",
-        help="Optional path to save JSON telemetry & execution summary",
+        help="Optional path to save redacted JSON RunMetrics & stage counts (zero raw PII)",
     )
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    os.environ["SEARCH_MODE"] = args.search_mode
-    os.environ["INTEGRATION_MODE"] = args.integration_mode
+    settings = get_settings()
 
-    csv_resolved = Path(args.csv)
-    if not csv_resolved.is_absolute() and not csv_resolved.exists():
-        csv_resolved = PROJECT_ROOT / args.csv
-    if not csv_resolved.exists():
-        _safe_print(f"ERROR: CRM CSV file not found at {csv_resolved}")
-        return 1
+    if args.top_n < 1:
+        _safe_print(f"ERROR: --top-n must be >= 1 (got {args.top_n}).")
+        return 2
 
     try:
-        if args.demo_mode:
-            result = asyncio.run(
-                run_mcp_demo_pipeline(
-                    sdr_id=args.sdr_id,
-                    csv_path=str(args.csv),
-                    top_n=args.top_n,
-                    output_path=args.output,
-                    recipient_email=args.recipient_email,
-                )
-            )
-        else:
-            result = asyncio.run(
+        validate_identifier(args.sdr_id, field_name="sdr_id")
+        load_sdr_style(args.sdr_id)
+        assert_briefing_recipient_allowed(
+            args.recipient_email,
+            settings.allowed_briefing_domains,
+            app_env=settings.app_env,
+        )
+        resolved_output = resolve_data_path(
+            args.output,
+            allowed_dir=PROJECT_ROOT / "data",
+            allowed_suffixes=(".html",),
+        )
+        resolved_csv = resolve_data_path(
+            args.csv,
+            allowed_dir=PROJECT_ROOT / "data",
+            allowed_suffixes=(".csv",),
+        )
+    except Exception as exc:
+        _safe_print(f"ERROR: Invalid CLI arguments: {exc}")
+        return 2
+
+    if not resolved_csv.is_file():
+        _safe_print(f"ERROR: CRM CSV file not found at {resolved_csv}")
+        return 1
+
+    run_id = uuid.uuid4().hex
+    auto_send = False if args.no_send_briefing else settings.auto_send_briefing
+
+    try:
+        result = asyncio.run(
+            _run_with_signal_handling(
                 run_live_adk_pipeline(
                     sdr_id=args.sdr_id,
-                    csv_path=str(args.csv),
+                    csv_path=str(resolved_csv),
                     top_n=args.top_n,
-                    output_path=args.output,
+                    output_path=str(resolved_output),
                     recipient_email=args.recipient_email,
                     model=args.model,
+                    run_id=run_id,
+                    search_mode=args.search_mode,
+                    integration_mode=args.integration_mode,
+                    dry_run=args.dry_run,
+                    auto_send_briefing=auto_send,
+                    use_mcp=args.use_mcp,
                 )
             )
+        )
+    except asyncio.CancelledError:
+        _safe_print("Pipeline interrupted and cancelled cleanly.")
+        return 130
+    except KeyboardInterrupt:
+        _safe_print("Pipeline interrupted by user.")
+        return 130
     except Exception as exc:
+        log_error("DealPilot CLI pipeline failed: %s", exc)
         _safe_print(f"ERROR: Pipeline failed: {exc}")
         return 1
 
     if args.metrics_out:
+        redacted_export = build_redacted_metrics_export(result)
         metrics_path = Path(args.metrics_out)
         metrics_path.parent.mkdir(parents=True, exist_ok=True)
         metrics_path.write_text(
-            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+            json.dumps(redacted_export, ensure_ascii=False, indent=2),
+            encoding="utf-8",
         )
 
     sched = result.get("scheduler_result") or {}
     telemetry = result.get("telemetry") or {}
     _safe_print("=" * 72)
     _safe_print(
-        f"DealPilot Pipeline Complete | mode={result.get('mode')} | "
+        f"DealPilot Pipeline Complete | run_id={result.get('run_id')} | "
+        f"mode={result.get('mode')} | "
         f"total_latency={telemetry.get('total_latency_ms')}ms | "
-        f"html={sched.get('briefing_html_path', args.output)}"
+        f"briefing_mode={sched.get('briefing_mode')} | "
+        f"html={sched.get('briefing_html_path', resolved_output)}"
     )
     _safe_print("=" * 72)
     return 0
+
+
+__all__ = [
+    "STEP_LABELS",
+    "build_redacted_metrics_export",
+    "main",
+    "parse_args",
+    "run_live_adk_pipeline",
+    "run_pipeline_job",
+]
 
 
 if __name__ == "__main__":

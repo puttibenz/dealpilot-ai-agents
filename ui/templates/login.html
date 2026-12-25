@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Sign In — DealPilot AI Portal{% endblock %}
+
+{% block extra_styles %}
+.auth-card {
+    max-width: 480px;
+    margin: 56px auto;
+}
+.sdr-option-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 18px;
+}
+.sdr-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border-default);
+    background-color: var(--bg-input);
+    cursor: pointer;
+}
+.sdr-option:hover {
+    border-color: var(--accent-primary);
+}
+.sdr-option input[type="radio"] {
+    width: auto;
+    margin-right: 10px;
+}
+{% endblock %}
+
+{% block content %}
+<div class="card auth-card">
+    <div class="card-header">
+        <h1 class="card-title">Local Development Sign In</h1>
+        <span class="badge badge-info">DEV ONLY</span>
+    </div>
+
+    <p class="muted" style="margin-top: 0; font-size: 14px;">
+        Select an active SDR profile to create a signed local session cookie.
+        In <strong>staging</strong> and <strong>prod</strong>, this route is disabled and access is enforced via Google Cloud IAP / OIDC.
+    </p>
+
+    {% if error %}
+    <div class="alert alert-error visible" role="alert" style="margin-bottom: 16px;">
+        {{ error }}
+    </div>
+    {% endif %}
+
+    <form method="post" action="/login" id="dev-login-form">
+        {% if sdr_users %}
+        <label class="field-label">Registered SDR Profiles</label>
+        <div class="sdr-option-list">
+            {% for sdr in sdr_users %}
+            <label class="sdr-option">
+                <span>
+                    <input
+                        type="radio"
+                        name="email"
+                        value="{{ sdr.email }}"
+                        {% if loop.first %}checked{% endif %}
+                        required
+                    >
+                    <strong>{{ sdr.name }}</strong>
+                    <span class="muted">({{ sdr.sdr_id }})</span>
+                    <div class="muted" style="font-size: 12px; margin-left: 24px;">
+                        {{ sdr.email }} &middot; {{ sdr.timezone }}
+                    </div>
+                </span>
+                <span class="badge badge-neutral">{{ sdr.role }}</span>
+            </label>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div style="margin-bottom: 16px;">
+            <label class="field-label" for="login-email">SDR Email</label>
+            <input type="email" id="login-email" name="email" placeholder="somchai@example.com" required>
+        </div>
+        {% endif %}
+
+        <button type="submit" class="btn btn-primary" style="width: 100%;">
+            Sign In to DealPilot Portal
+        </button>
+    </form>
+</div>
+{% endblock %}

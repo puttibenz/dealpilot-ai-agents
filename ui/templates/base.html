@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token or '' }}">
+    <title>{% block title %}DealPilot AI Portal{% endblock %}</title>
+    <style>
+        :root {
+            --bg-canvas: #0b1120;
+            --bg-surface: #111827;
+            --bg-elevated: #1e293b;
+            --bg-input: #0f172a;
+            --border-subtle: #1f2937;
+            --border-default: #334155;
+            --text-primary: #f8fafc;
+            --text-secondary: #cbd5e1;
+            --text-muted: #94a3b8;
+            --accent-primary: #6366f1;
+            --accent-hover: #4f46e5;
+            --accent-sky: #38bdf8;
+            --status-success-bg: rgba(16, 185, 129, 0.16);
+            --status-success-fg: #34d399;
+            --status-warn-bg: rgba(245, 158, 11, 0.16);
+            --status-warn-fg: #fbbf24;
+            --status-danger-bg: rgba(239, 68, 68, 0.16);
+            --status-danger-fg: #f87171;
+            --status-info-bg: rgba(56, 189, 248, 0.16);
+            --status-info-fg: #38bdf8;
+            --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: var(--bg-canvas);
+            color: var(--text-primary);
+            font-family: var(--font-sans);
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
+        }
+        a { color: var(--accent-sky); text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .navbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 16px;
+            background-color: var(--bg-surface);
+            border-bottom: 1px solid var(--border-subtle);
+            padding: 14px 28px;
+            position: sticky;
+            top: 0;
+            z-index: 20;
+        }
+        .nav-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 18px;
+            font-weight: 700;
+            color: var(--text-primary);
+            letter-spacing: -0.01em;
+        }
+        .nav-brand:hover { text-decoration: none; color: var(--accent-sky); }
+        .brand-mark {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: 8px;
+            background: linear-gradient(135deg, #4f46e5, #0ea5e9);
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 800;
+        }
+        .nav-links {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .nav-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 12px;
+            border-radius: 8px;
+            color: var(--text-secondary);
+            font-size: 14px;
+            font-weight: 500;
+            transition: background-color 0.15s ease, color 0.15s ease;
+        }
+        .nav-link:hover {
+            background-color: var(--bg-elevated);
+            color: var(--text-primary);
+            text-decoration: none;
+        }
+        .nav-right {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 9px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.01em;
+        }
+        .badge-neutral { background-color: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border-default); }
+        .badge-info { background-color: var(--status-info-bg); color: var(--status-info-fg); }
+        .badge-success { background-color: var(--status-success-bg); color: var(--status-success-fg); }
+        .badge-warn { background-color: var(--status-warn-bg); color: var(--status-warn-fg); }
+        .badge-danger { background-color: var(--status-danger-bg); color: var(--status-danger-fg); }
+        .user-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            background-color: var(--bg-elevated);
+            border: 1px solid var(--border-default);
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+        .kill-switch-banner {
+            background-color: rgba(239, 68, 68, 0.18);
+            border-bottom: 1px solid rgba(239, 68, 68, 0.45);
+            color: #fecaca;
+            text-align: center;
+            padding: 10px 20px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .page-container {
+            max-width: 1280px;
+            margin: 28px auto;
+            padding: 0 24px 48px;
+        }
+        .card {
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 14px;
+            padding: 22px;
+            margin-bottom: 22px;
+        }
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 16px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+        .card-title {
+            margin: 0;
+            font-size: 18px;
+            font-weight: 600;
+            color: var(--text-primary);
+        }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 9px 16px;
+            border-radius: 8px;
+            border: 1px solid transparent;
+            font-family: inherit;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            transition: opacity 0.15s ease, background-color 0.15s ease;
+        }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn:hover:not(:disabled) { text-decoration: none; opacity: 0.92; }
+        .btn-primary {
+            background: linear-gradient(135deg, #4f46e5, #6366f1);
+            color: #ffffff;
+        }
+        .btn-success {
+            background-color: #059669;
+            color: #ffffff;
+        }
+        .btn-danger {
+            background-color: #dc2626;
+            color: #ffffff;
+        }
+        .btn-secondary {
+            background-color: var(--bg-elevated);
+            border-color: var(--border-default);
+            color: var(--text-secondary);
+        }
+        .btn-sm { padding: 6px 12px; font-size: 13px; }
+        label.field-label {
+            display: block;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            margin-bottom: 6px;
+        }
+        input[type="text"],
+        input[type="email"],
+        input[type="number"],
+        input[type="file"],
+        select,
+        textarea {
+            width: 100%;
+            background-color: var(--bg-input);
+            color: var(--text-primary);
+            border: 1px solid var(--border-default);
+            border-radius: 8px;
+            padding: 9px 12px;
+            font-family: inherit;
+            font-size: 14px;
+        }
+        textarea { font-family: var(--font-mono); font-size: 13px; line-height: 1.55; resize: vertical; }
+        input:focus, select:focus, textarea:focus {
+            outline: 2px solid var(--accent-primary);
+            outline-offset: 1px;
+        }
+        .grid-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            margin-bottom: 22px;
+        }
+        .stat-card {
+            background-color: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            padding: 16px 18px;
+        }
+        .stat-label { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+        .stat-value { font-size: 26px; font-weight: 700; margin-top: 4px; color: var(--text-primary); }
+        .data-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+        .data-table th {
+            text-align: left;
+            padding: 10px 12px;
+            color: var(--text-muted);
+            font-weight: 600;
+            border-bottom: 1px solid var(--border-default);
+        }
+        .data-table td {
+            padding: 11px 12px;
+            border-bottom: 1px solid var(--border-subtle);
+            color: var(--text-secondary);
+        }
+        .alert {
+            padding: 11px 14px;
+            border-radius: 8px;
+            font-size: 13px;
+            margin-top: 12px;
+            display: none;
+        }
+        .alert.visible { display: block; }
+        .alert-error { background-color: var(--status-danger-bg); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.4); }
+        .alert-success { background-color: var(--status-success-bg); color: #a7f3d0; border: 1px solid rgba(16, 185, 129, 0.4); }
+        .alert-info { background-color: var(--status-info-bg); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.4); }
+        .mono { font-family: var(--font-mono); }
+        .muted { color: var(--text-muted); }
+        {% block extra_styles %}{% endblock %}
+    </style>
+</head>
+<body>
+    {% if emergency_kill_switch %}
+    <div class="kill-switch-banner" role="alert">
+        EMERGENCY KILL SWITCH ACTIVE — Outbound email sending and calendar scheduling are blocked.
+    </div>
+    {% endif %}
+
+    <nav class="navbar">
+        <div class="nav-links">
+            <a href="/" class="nav-brand">
+                <span class="brand-mark">DP</span>
+                <span>DealPilot AI</span>
+            </a>
+            {% if user %}
+            <a href="/" class="nav-link">Dashboard</a>
+            <a href="/approvals" class="nav-link">
+                <span>Approvals</span>
+                {% if pending_approvals_count and pending_approvals_count > 0 %}
+                <span class="badge badge-warn" id="nav-pending-badge">{{ pending_approvals_count }}</span>
+                {% else %}
+                <span class="badge badge-neutral" id="nav-pending-badge">0</span>
+                {% endif %}
+            </a>
+            {% endif %}
+        </div>
+
+        <div class="nav-right">
+            <span class="badge {% if app_env == 'prod' %}badge-success{% elif app_env == 'staging' %}badge-info{% else %}badge-neutral{% endif %}">
+                {{ app_env | upper }}
+            </span>
+            {% if user %}
+            <span class="user-pill">
+                <strong>{{ user.name }}</strong>
+                <span class="muted">({{ user.sdr_id }} &middot; {{ user.role }})</span>
+            </span>
+            {% if app_env == 'dev' %}
+            <form method="post" action="/logout" style="margin: 0;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-secondary btn-sm">Sign Out</button>
+            </form>
+            {% endif %}
+            {% endif %}
+        </div>
+    </nav>
+
+    <main class="page-container">
+        {% block content %}{% endblock %}
+    </main>
+
+    <script>
+        function getCsrfToken() {
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            if (meta && meta.getAttribute('content')) {
+                return meta.getAttribute('content');
+            }
+            const match = document.cookie.match(/(?:^|;\s*)dealpilot_csrf=([^;]+)/);
+            return match ? decodeURIComponent(match[1]) : '';
+        }
+    </script>
+    {% block extra_scripts %}{% endblock %}
+</body>
+</html>

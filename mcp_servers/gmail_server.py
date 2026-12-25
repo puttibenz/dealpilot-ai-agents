@@ -1,55 +1,65 @@
 """
-Gmail & Daily Briefing FastMCP Server — Exposes HTML briefing generation and Gmail delivery over MCP stdio.
+Gmail & Daily Briefing FastMCP Server — Hardened MCP server exposing ONLY HTML briefing
+generation and policy-enforced SDR briefing delivery over MCP stdio.
+Arbitrary outbound `send_email` is permanently removed to enforce HITL controls.
 Run via: python -m mcp_servers.gmail_server
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import tempfile
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
-from mcp_servers.factory import PROJECT_ROOT, create_mcp_server
-from tools.calendar_tools import get_google_credentials
-from tools.email_tools import (
-    generate_html_briefing,
-    send_briefing_email,
-    send_email_via_gmail,
+from mcp.types import ToolAnnotations
+
+from config import get_settings
+from mcp_servers.factory import PROJECT_ROOT, create_mcp_server, resolve_data_path
+from security.policies import (
+    assert_briefing_recipient_allowed,
+    assert_outbound_enabled,
 )
+from tools.email_tools import generate_html_briefing, send_briefing_email
 
 mcp = create_mcp_server(
     name="dealpilot-gmail-mcp",
-    instructions="MCP server for generating Daily Sales Briefing HTML reports and sending emails via Gmail API or mock fallback.",
+    instructions=(
+        "Hardened MCP server for generating path-contained Daily Sales Briefing HTML reports "
+        "and delivering briefings to allowlisted SDR recipients."
+    ),
 )
 
 
-def _resolve_project_path(raw_path: str) -> Path:
-    candidate = Path(raw_path)
-    if candidate.is_absolute():
-        return candidate
-    return PROJECT_ROOT / candidate
+def _atomic_write_text(dest_path: Path, content: str) -> None:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(dest_path.parent),
+        prefix=f".{dest_path.name}_",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, dest_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
-@mcp.tool()
-def generate_and_save_briefing(
+def _generate_and_save_sync(
     leads_data_json: str,
     sdr_name: str,
     style_description: str,
-    output_path: str = "data/briefing_sdr001.html",
-) -> Dict[str, Any]:
-    """
-    Generate the styled HTML Daily Sales Briefing and write it directly to disk.
-
-    Args:
-        leads_data_json: JSON string containing a list of lead briefing items
-            (each item having priority, score, lead, research, email_draft, calendar_schedule).
-        sdr_name: Name of the SDR persona.
-        style_description: Writing style summary for the SDR.
-        output_path: Destination HTML file path (relative to project root or absolute).
-
-    Returns:
-        Dictionary with success, html_path, byte_size, and lead_count.
-    """
+    output_path: str,
+) -> dict[str, Any]:
     raw = leads_data_json.strip()
     if raw.startswith("```"):
         lines = raw.splitlines()
@@ -72,10 +82,13 @@ def generate_and_save_briefing(
     else:
         raise ValueError("leads_data_json must decode to a JSON list of briefing items.")
 
+    dest_path = resolve_data_path(
+        output_path,
+        allowed_dir=PROJECT_ROOT / "data",
+        allowed_suffixes=(".html",),
+    )
     html_content = generate_html_briefing(drafts, sdr_name, style_description)
-    dest_path = _resolve_project_path(output_path)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    dest_path.write_text(html_content, encoding="utf-8")
+    _atomic_write_text(dest_path, html_content)
 
     return {
         "success": True,
@@ -86,49 +99,99 @@ def generate_and_save_briefing(
     }
 
 
-@mcp.tool()
-def send_briefing_from_file(
-    html_path: str, recipient_email: str
-) -> Dict[str, Any]:
-    """
-    Read a generated HTML briefing report from disk and deliver it to the SDR email address.
-
-    Args:
-        html_path: Path to the saved HTML briefing file.
-        recipient_email: Target SDR email address.
-
-    Returns:
-        Dictionary with sent status, recipient, html_path, and delivery mode (real/mock).
-    """
-    resolved = _resolve_project_path(html_path)
-    if not resolved.exists():
+def _send_briefing_from_file_sync(
+    html_path: str,
+    recipient_email: str,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    settings = get_settings(load_env=True, use_cache=False)
+    resolved = resolve_data_path(
+        html_path,
+        allowed_dir=PROJECT_ROOT / "data",
+        allowed_suffixes=(".html",),
+    )
+    if not resolved.is_file():
         raise FileNotFoundError(f"Briefing HTML file not found: {resolved}")
 
+    validated_recipient = assert_briefing_recipient_allowed(
+        recipient_email,
+        settings.allowed_briefing_domains,
+        app_env=settings.app_env,
+    )
+    assert_outbound_enabled(
+        kill_switch=settings.emergency_kill_switch,
+        dry_run=dry_run,
+    )
+
     html_content = resolved.read_text(encoding="utf-8")
-    has_creds = get_google_credentials() is not None
-    sent = send_briefing_email(html_content, recipient_email)
-
+    delivery = send_briefing_email(
+        html_content,
+        validated_recipient,
+        integration_mode=settings.integration_mode,
+        dry_run=dry_run,
+        allowed_domains=settings.allowed_briefing_domains,
+    )
     return {
-        "sent": bool(sent),
-        "recipient": recipient_email,
+        "sent": delivery.sent,
+        "recipient": delivery.recipient,
         "html_path": str(resolved),
-        "mode": "real" if has_creds else "mock",
+        "mode": delivery.mode,
+        "message_id": delivery.message_id,
     }
 
 
-@mcp.tool()
-def send_email(to: str, subject: str, body: str) -> Dict[str, Any]:
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+async def generate_and_save_briefing(
+    leads_data_json: str,
+    sdr_name: str,
+    style_description: str,
+    output_path: str = "data/briefing_sdr001.html",
+) -> dict[str, Any]:
     """
-    Send a plain-text sales outreach email via Gmail API (or local mock fallback).
+    Generate the autoescaped HTML Daily Sales Briefing and atomically save it inside `data/`.
+
+    Args:
+        leads_data_json: JSON string containing a list of lead briefing items.
+        sdr_name: Name of the SDR persona.
+        style_description: Writing style summary for the SDR.
+        output_path: Destination `.html` file path contained within `data/`.
+
+    Returns:
+        Dictionary with success, html_path, byte_size, and lead_count.
     """
-    has_creds = get_google_credentials() is not None
-    sent = send_email_via_gmail(to=to, subject=subject, body=body)
-    return {
-        "sent": bool(sent),
-        "to": to,
-        "subject": subject,
-        "mode": "real" if has_creds else "mock",
-    }
+    return await asyncio.to_thread(
+        _generate_and_save_sync,
+        leads_data_json,
+        sdr_name,
+        style_description,
+        output_path,
+    )
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=True))
+async def send_briefing_from_file(
+    html_path: str,
+    recipient_email: str,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """
+    Read a generated HTML briefing inside `data/` and deliver it to an allowlisted SDR recipient.
+
+    Args:
+        html_path: Path to the saved `.html` briefing file inside `data/`.
+        recipient_email: Target SDR email address (subject to ALLOWED_BRIEFING_DOMAINS).
+        dry_run: If True, validates policy without transmitting an email.
+
+    Returns:
+        Dictionary with exact sent status, mode, recipient, message_id, and html_path.
+    """
+    return await asyncio.to_thread(
+        _send_briefing_from_file_sync,
+        html_path,
+        recipient_email,
+        dry_run=dry_run,
+    )
 
 
 if __name__ == "__main__":

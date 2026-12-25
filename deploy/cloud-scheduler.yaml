@@ -1,0 +1,44 @@
+# Cloud Scheduler Job Specification — Daily 7:00 AM Asia/Bangkok DealPilot Briefing Run
+#
+# Provision via gcloud CLI:
+#   gcloud scheduler jobs create http dealpilot-daily-briefing \
+#     --location="REGION" \
+#     --schedule="0 7 * * *" \
+#     --time-zone="Asia/Bangkok" \
+#     --uri="https://SERVICE_URL/internal/tasks/execute" \
+#     --http-method="POST" \
+#     --headers="Content-Type=application/json" \
+#     --message-body='{"sdr_id":"sdr_001","params":{"top_n":5,"search_mode":"live","dry_run":false}}' \
+#     --oidc-service-account-email="dealpilot-scheduler@PROJECT_ID.iam.gserviceaccount.com" \
+#     --oidc-token-audience="https://SERVICE_URL/internal/tasks/execute" \
+#     --attempt-deadline="300s" \
+#     --max-retry-attempts=2 \
+#     --min-backoff="30s" \
+#     --max-backoff="300s"
+
+name: projects/PROJECT_ID/locations/REGION/jobs/dealpilot-daily-briefing
+description: Trigger DealPilot Daily Sales Briefing pipeline every morning at 07:00 Asia/Bangkok via authenticated OIDC webhook.
+schedule: "0 7 * * *"
+timeZone: Asia/Bangkok
+attemptDeadline: 300s
+retryConfig:
+  retryCount: 2
+  maxRetryDuration: 600s
+  minBackoffDuration: 30s
+  maxBackoffDuration: 300s
+  maxDoublings: 2
+httpTarget:
+  uri: https://SERVICE_URL/internal/tasks/execute
+  httpMethod: POST
+  headers:
+    Content-Type: application/json
+  oidcToken:
+    serviceAccountEmail: dealpilot-scheduler@PROJECT_ID.iam.gserviceaccount.com
+    audience: https://SERVICE_URL/internal/tasks/execute
+  body:
+    sdr_id: sdr_001
+    params:
+      top_n: 5
+      search_mode: live
+      dry_run: false
+      auto_send_briefing: true

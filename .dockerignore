@@ -1,14 +1,19 @@
-# Version control & local secrets
+# Version control & CI
 .git/
 .github/
 .gitignore
+
+# Local environment files & secrets — never copy into container image
 .env
 .env.*
-!.env.example
 credentials/
 token.json
+client_secret*.json
+*service*account*.json
 *.key
 *.pem
+*.p12
+*.pfx
 
 # Virtual environments & caches
 venv/
@@ -20,13 +25,28 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 
-# Tests, evaluation outputs & heavy demo media
+# Non-runtime project directories, docs, tests, evals & dev requirements
+docs/
+eval/
+scripts/
 tests/
-eval/results/
-docs/assets/*.mp4
-docs/assets/*.webm
-docs/assets/*.gif
+docker/*
+!docker/entrypoint.sh
+docker-compose.yml
+deploy/
+*.md
+requirements-dev.txt
+
+# Media assets & local databases
+*.png
+*.gif
+*.mp4
+*.webm
+*.db
+*.sqlite3
 
 # Runtime generated artifacts & logs
 logs/
@@ -35,5 +55,4 @@ data/pipeline_run.log
 data/mock_*.json
 data/briefing*.html
 data/output/
-*.png
-!data/dealpilot_*.png
+.tmp_eval*

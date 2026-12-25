@@ -1,24 +1,24 @@
-# DealPilot 🎯
+# DealPilot
 
 [![CI](https://github.com/puttibenz/dealpilot-ai-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/puttibenz/dealpilot-ai-agents/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> Multi-Agent AI Sales Assistant that delivers a personalized **Daily Sales Briefing** for SDRs — powered by **Google ADK (`SequentialAgent` + `McpToolset`)** and **4 Python FastMCP Servers**.
+> Single-Org Production-Ready Multi-Agent AI Sales Assistant that delivers a personalized **Daily Sales Briefing** for SDRs — combining deterministic CRM & briefing stages, **Google ADK** Research & Writer LLM agents, **Hybrid Human-in-the-Loop (HITL)** approval gates, and **4 hardened Python FastMCP servers**.
 >
 > *"Your SDR's morning coffee — but for deals."*
 
 ---
 
-## Live Demo Preview
+## Web UI & Briefing Preview
 
-![DealPilot Web UI & Pipeline Demo](docs/assets/dealpilot_demo.gif)
-
-- **Full Recorded Walkthrough (MP4):** [`docs/assets/dealpilot_demo.mp4`](docs/assets/dealpilot_demo.mp4)
-- **3-Minute Presentation Script:** [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md)
-- **Cloud Run Live URL:**  *Containerized & Cloud Run-ready (see Deployment section; includes /health probe)*
-
-| Pipeline Runner (PII-Masked Streaming Logs) | Generated Daily Sales Briefing |
+| Pipeline Runner (SSE Streaming & PII-Redacted Logs) | Generated Daily Sales Briefing |
 | :---: | :---: |
 | ![Pipeline Runner](docs/assets/demo_pipeline_runner.png) | ![Briefing Dashboard](docs/assets/demo_briefing_dashboard.png) |
+
+- **3-Minute Presentation Script:** [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md)
+- **Architecture Deep Dive:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **Security Policy & Controls:** [`SECURITY.md`](SECURITY.md)
+- **Full Demo Videos:** Binary MP4/GIF recordings are excluded from git to keep the repository lightweight. Download pre-recorded walkthroughs from **GitHub Releases**, or regenerate them locally with `uv sync --extra demo && uv run python scripts/record_demo.py`.
 
 ---
 
@@ -26,31 +26,41 @@
 
 Sales Development Representatives (SDRs) spend **60%+ of their day** on repetitive prep instead of selling: deciding which deals to prioritize, researching company updates, writing personalized outreach, and scheduling follow-up cadences.
 
-**DealPilot** automates the entire daily workflow into a single `SequentialAgent` pipeline:
-1. **Top 5 Prioritized Leads** ranked by deal value, deal stage, and recency (with prompt-injection sanitization).
-2. **Live Company Intelligence** fetched via Web Search MCP (`Tavily` or free `ddgs` DuckDuckGo news/search with deterministic fallback).
-3. **Persona-Matched Email Drafts** generated via few-shot style learning (`sdr_001` formal/ROI vs `sdr_002` casual/concise).
-4. **Automated Follow-Up Cadence & Delivery** scheduling Day 0, Day 3, Day 7, and Day 14 touchpoints via Google Calendar MCP and generating/delivering the HTML briefing via Gmail MCP.
+**DealPilot** automates the daily workflow through a resilient **hybrid deterministic + LLM pipeline**:
+1. **Deterministic CRM Ingestion & Prioritization** (`CRMRepository` over PostgreSQL, HubSpot, or CSV) — sanitizes untrusted lead inputs against prompt/formula injection, honors `do_not_contact` suppression lists, and deterministically scores & ranks Top-N leads without wasting LLM tokens.
+2. **Live Company Intelligence (`ResearchAgent` via Google ADK + Web Search MCP)** — fetches live company news via `Tavily` or `ddgs` DuckDuckGo with TTL caching, input sanitization, and strict fail-closed `SEARCH_MODE=live` enforcement in production.
+3. **Persona-Matched Email Drafting (`WriterAgent` via Google ADK)** — applies few-shot style learning (`sdr_001` formal/ROI vs `sdr_002` casual/concise) grounded in verified company research and `approved_value_props`, strictly enforcing `<= 60` char subjects and `<= 150` word bodies via canonical Pydantic schemas.
+4. **Hybrid HITL Approval Gate & Deterministic Briefing Delivery** — renders XSS-safe briefings via Jinja2 (`autoescape=True`), queues outbound Google Calendar cadences and Gmail deliveries behind Hybrid HITL approval + `ALLOWED_BRIEFING_DOMAINS` + `EMERGENCY_KILL_SWITCH` guardrails, and stores immutable artifacts in local storage or GCS.
 
 ---
 
 ## Architecture
 
-![DealPilot Pipeline Architecture](data/dealpilot_pipeline_poster.png)
+![DealPilot Pipeline Architecture](docs/assets/dealpilot_pipeline_poster.png)
 
 ```mermaid
 flowchart LR
-    CLI["main.py / ui/app.py / adk run"] --> Orch["ADK SequentialAgent (dealpilot_orchestrator)"]
-    Orch --> CRM["1. CRM Agent\noutput_key: ranked_leads"]
-    CRM --> Res["2. Research Agent\noutput_key: company_research"]
-    Res --> Writer["3. Writer Agent\noutput_key: email_drafts"]
-    Writer --> Sched["4. Scheduler Agent\noutput_key: scheduler_result"]
+    User["SDR / Cloud Scheduler\n(Authenticated / IAP)"] --> Web["FastAPI Web & API\n(ui/app.py + Jinja2 + SSE)"]
+    Web --> Queue["Job Queue\n(Postgres Queue / Cloud Tasks)"]
+    Web --> DB[("PostgreSQL / SQLite\nCRMRepository, Runs, Approvals")]
+    Queue --> Worker["Async Worker\n(dealpilot-worker / worker.py)"]
+    Worker --> DB
 
-    CRM -.->|"McpToolset (stdio)"| M1["mcp_servers/crm_server.py"]
-    Res -.->|"McpToolset (stdio)"| M2["mcp_servers/web_search_server.py"]
-    Sched -.->|"McpToolset (stdio)"| M3["mcp_servers/calendar_server.py"]
-    Sched -.->|"McpToolset (stdio)"| M4["mcp_servers/gmail_server.py"]
+    subgraph Pipeline["Hybrid DealPilot Pipeline"]
+        S1["1. Deterministic CRM Stage\nSanitize, Suppress & Score"] --> S2["2. Research LLM Agent\n(Google ADK)"]
+        S2 --> S3["3. Writer LLM Agent\n(Google ADK + Few-Shot Persona)"]
+        S3 --> S4["4. Hybrid HITL Gate &\nDeterministic Briefing / Delivery"]
+    end
+
+    Worker --> Pipeline
+    S1 -.->|"CRMRepository / FastMCP"| M1["PostgreSQL / HubSpot / CSV\nmcp_servers/crm_server.py"]
+    S2 -.->|"Hardened FastMCP"| M2["mcp_servers/web_search_server.py\n(Tavily / ddgs + Cache)"]
+    S4 -.->|"Hardened FastMCP"| M3["mcp_servers/calendar_server.py\n(Google Calendar v3)"]
+    S4 -.->|"Hardened FastMCP"| M4["mcp_servers/gmail_server.py\n(Gmail v1 + Jinja2 HTML)"]
+    S4 --> Art[("Artifact Store\nLocal / GCS")]
 ```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full single-org production architecture, persistence schema, HITL state machine, and deployment topology.
 
 ---
 
@@ -58,12 +68,12 @@ flowchart LR
 
 | Component | Implementation |
 |---|---|
-| **Multi-Agent Orchestration** | Google ADK `SequentialAgent` ([`agents/orchestrator.py`](agents/orchestrator.py)) chaining 4 `LlmAgent`s via `session.state` (`output_key`) |
-| **Genuine MCP Integration** | 4 Python **FastMCP** servers (`mcp_servers/`) connected over `stdio` via Google ADK `McpToolset` (`StdioConnectionParams`) |
-| **Centralized Configuration** | Single source of truth in [`config.py`](config.py) (`gemini-3.5-flash-lite` default for higher free-tier RPD, env/Secret Manager overrides, model pricing table) |
-| **Live Web Search + Fallbacks** | `Tavily` (optional key) -> `ddgs` (free live news/text search) -> deterministic `MOCK_COMPANY_DATABASE` fallback |
-| **Security & Hygiene** | GCP Secret Manager ([`security/secret_manager.py`](security/secret_manager.py)), regex prompt-injection sanitization, `stderr`-only PII-masked logging ([`utils/logging.py`](utils/logging.py)), non-root Docker + `.dockerignore` |
-| **Evaluation Suite** | [`eval/run_eval.py`](eval/run_eval.py) measuring Pydantic Schema Validity, Business Constraints, Style-Matching LLM-as-a-Judge, Cross-Persona Differentiation, and Latency/Token Cost |
+| **Hybrid Orchestration** | Deterministic CRM scoring & Jinja2 briefing assembly paired with Google ADK `ResearchAgent` & `WriterAgent` with cost (`MAX_RUN_COST_USD`), call (`MAX_LLM_CALLS`), and timeout (`PIPELINE_TIMEOUT_SECONDS`) budgets |
+| **Persistence & CRM Abstraction** | `SQLAlchemy 2.x` + `Alembic` (`db/`), `CRMRepository` supporting PostgreSQL, HubSpot API, and CSV, plus encrypted OAuth token storage (`cryptography` Fernet) |
+| **Async Web, SSE & Worker** | `FastAPI` + `Jinja2` + Server-Sent Events (`ui/app.py`) decoupled from durable background execution via PostgreSQL queue or Google Cloud Tasks (`dealpilot-worker`) |
+| **Hardened MCP Adapters** | 4 Python **FastMCP** servers (`mcp_servers/`) with strict Pydantic contracts (`models/schemas.py`), timeouts, `tenacity` retries, idempotent Calendar event IDs, and fail-closed live modes |
+| **Security & Guardrails** | `pydantic-settings` (`SecretStr`), fail-closed GCP Secret Manager (`security/secret_manager.py`), `<untrusted_data>` prompt-injection defenses, `ALLOWED_BRIEFING_DOMAINS`, `EMERGENCY_KILL_SWITCH`, structured JSON logging with forced prod PII/secret redaction |
+| **Quality & Evaluation** | Locked `uv.lock` + PEP 621 `pyproject.toml`, `ruff`, `mypy`, `bandit`, `pip-audit`, `pytest` (`fail_under=80`), and multi-dimensional [`eval/run_eval.py`](eval/run_eval.py) (`gemini-3.6-flash` judge) |
 
 ---
 
@@ -71,122 +81,135 @@ flowchart LR
 
 ### Prerequisites
 - Python 3.11+
-- Gemini API key (`GOOGLE_API_KEY`) for live LLM mode *(optional for `--demo-mode` over real MCP stdio servers)*
-- *(Optional)* `TAVILY_API_KEY` for Tavily web search, or `credentials/client_secret.json` for live Google Calendar/Gmail OAuth
+- [`uv`](https://docs.astral.sh/uv/) (recommended) or `pip`
+- Gemini API key (`GOOGLE_API_KEY` or `GEMINI_API_KEY`) or Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=true`) for live LLM mode *(optional for `--demo-mode`)*
+- *(Optional)* `TAVILY_API_KEY`, `HUBSPOT_ACCESS_TOKEN`, or Google OAuth credentials (`credentials/client_secret.json`)
 
-### Local Development
+### Local Development (Recommended: `uv`)
 
 ```bash
 # 1. Clone repository
 git clone https://github.com/puttibenz/dealpilot-ai-agents.git
 cd dealpilot-ai-agents
 
-# 2. Create virtual environment
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
+# 2. Create virtual environment and install locked dependencies + dev toolchain
+uv sync --extra dev
 
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Configure environment
+# 3. Configure environment
 cp .env.example .env
 # Edit .env and set GOOGLE_API_KEY (or leave unset to test --demo-mode)
+```
+
+### Alternative (`pip` + `requirements.txt`)
+
+```bash
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
 ---
 
 ## Usage
 
-### 1. Unified CLI (`main.py`)
+### 1. Unified CLI (`dealpilot` / `main.py`)
 
 ```bash
-# Live ADK SequentialAgent + Gemini 3.5 Flash-Lite + 4 FastMCP stdio servers
-python main.py --sdr-id sdr_001 --output data/briefing_sdr001.html --recipient-email sdr@example.com
+# Live hybrid pipeline (ADK Research & Writer + Deterministic CRM/Briefing)
+uv run dealpilot --sdr-id sdr_001 --output data/briefing_sdr001.html --recipient-email sdr@example.com
 
-# Offline / Demo Mode (executes all 4 real FastMCP stdio servers + live ddgs search without LLM key)
-python main.py --demo-mode --sdr-id sdr_001 --search-mode auto --integration-mode mock
+# Offline / Demo Mode (exercises real FastMCP stdio servers without an LLM key)
+uv run python main.py --demo-mode --sdr-id sdr_001 --search-mode auto --integration-mode mock
 ```
 
-### 2. Google ADK CLI
+### 2. FastAPI Web Portal & Async Worker
 
 ```bash
-adk run agents
+# Start the FastAPI web server (health probe: http://localhost:8080/health)
+uv run uvicorn ui.app:app --host 0.0.0.0 --port 8080
+
+# Start the durable background worker (for Postgres queue mode)
+uv run dealpilot-worker
 ```
 
-### 3. FastAPI Web UI
+### 3. Google ADK CLI
 
 ```bash
-python ui/app.py
-# Open http://localhost:8080 (health probe: http://localhost:8080/health)
+uv run adk run agents
 ```
 
 ---
 
 ## Agent Evaluation Suite (`eval/run_eval.py`)
 
-Evaluates **Schema Validity**, **Business Constraints**, **Persona Style-Matching (LLM-as-a-Judge across `sdr_001` vs `sdr_002`)**, **Cross-Persona Differentiation**, and **Latency / Token Cost / MCP Telemetry**:
+Evaluates **Pydantic Schema Validity**, **Business Constraints**, **Persona Style-Matching (LLM-as-a-Judge across `sdr_001` vs `sdr_002`)**, **Cross-Persona Differentiation**, and **Latency / Token Cost / MCP Telemetry**:
 
 ```bash
 # Offline CI evaluation (real FastMCP stdio servers + deterministic rubric judge)
-python eval/run_eval.py --mode mock --personas sdr_001 sdr_002 --top-n 3
+uv run python eval/run_eval.py --mode mock --personas sdr_001 sdr_002 --top-n 3
 
-# Live Gemini evaluation + LLM-as-a-Judge (requires GOOGLE_API_KEY)
-python eval/run_eval.py --mode live --personas sdr_001 sdr_002 --top-n 3
+# Live Gemini evaluation + LLM-as-a-Judge (uses EVAL_JUDGE_MODEL=gemini-3.6-flash by default)
+uv run python eval/run_eval.py --mode live --personas sdr_001 sdr_002 --top-n 3
 ```
 
-Latest verified benchmark (`eval/results/latest_summary.md`, `--mode live`, `gemini-3.5-flash-lite`, live `ddgs` web search, LLM-as-a-Judge across `sdr_001` & `sdr_002`):
-
-| Metric | Result | Threshold | Status |
-|---|---:|---:|:---:|
-| Schema Validity Rate (`CRMAgent`, `ResearchAgent`, `WriterAgent`, `SchedulerAgent`) | **100.0%** | 100.0% | PASS |
-| Business Constraint Compliance (`top_n`, sorted scores, <=60 char subject, <150 word body, 4 calendar events/lead) | **100.0%** | >= 90.0% | PASS |
-| Pipeline End-to-End Completion Rate | **100.0%** | 100.0% | PASS |
-| Mean Style-Match Score (LLM-as-a-Judge: `sdr_001` 5.00, `sdr_002` 4.83) | **4.92 / 5.0** | >= 4.00 | PASS |
-| Cross-Persona Differentiation (Jaccard overlap) | **0.153** | < 0.70 | PASS |
-| End-to-End Mean Latency / Est. Cost | **54.3 s** / **$0.0578** | — | — |
-| Avg MCP Tool Calls / Run | **9.0** | > 0 | PASS |
-
-| Agent | Mean Latency (ms) | Avg Tokens | Est. Cost (USD) | Avg MCP Calls |
-|---|---:|---:|---:|---:|
-| `crm_agent` | 18,479.5 | 4,615 | $0.002451 | 1.0 |
-| `research_agent` | 14,030.7 | 12,748 | $0.006022 | 3.0 |
-| `writer_agent` | 3,354.9 | 11,940 | $0.005182 | 0.0 |
-| `scheduler_agent` | 14,535.0 | 110,849 | $0.044188 | 5.0 |
+> Generated evaluation artifacts are written to `eval/results/` (gitignored except `.gitkeep`) so benchmark reports never pollute version control.
 
 ---
 
 ## Cloud Run Deployment & Container Hardening
 
-- [`docker/Dockerfile`](docker/Dockerfile) runs under a dedicated non-root user (`appuser`), configures `ALLOW_INTERACTIVE_OAUTH=false`, exposes `$PORT` (default `8080`), and defines a container `HEALTHCHECK` probing `/health`.
-- [`.dockerignore`](.dockerignore) prevents `.git/`, `.env`, `credentials/`, `token.json`, `tests/`, and generated media from leaking into container layers.
+- [`docker/Dockerfile`](docker/Dockerfile) runs under a dedicated non-root user (`appuser`), enforces `ALLOW_INTERACTIVE_OAUTH=false`, exposes `$PORT` (default `8080`), and defines a container `HEALTHCHECK` probing `/health`.
+- [`.dockerignore`](.dockerignore) excludes `.git/`, `.env*`, credentials, `docs/`, `eval/`, `scripts/`, `tests/`, `docker/`, `deploy/`, media files, and local SQLite databases from container layers.
+- Production deployments run behind authenticated Cloud Run / Identity-Aware Proxy (IAP) with `USE_SECRET_MANAGER=true` and `APP_ENV=prod` (which fails closed if mock modes, disabled PII masking, or weak session keys are configured).
 
 ```bash
-# Build & verify locally
+# 1. Build & verify container locally
 docker build -t dealpilot -f docker/Dockerfile .
 docker run -p 8080:8080 -e GOOGLE_API_KEY="$GOOGLE_API_KEY" dealpilot
 
-# Deploy to Google Cloud Run
+# 2. Build & push image to Artifact Registry via Cloud Build
+export PROJECT_ID="your-gcp-project-id"
+export REGION="us-central1"
+export IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/dealpilot/dealpilot:latest"
+
+gcloud builds submit . \
+  --project "${PROJECT_ID}" \
+  --config /dev/stdin <<EOF
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "docker/Dockerfile", "-t", "${IMAGE}", "."]
+images:
+  - "${IMAGE}"
+EOF
+
+# 3. Deploy authenticated Cloud Run service (enforces IAM / IAP auth; no public anonymous access)
 gcloud run deploy dealpilot \
-  --source . \
-  --dockerfile docker/Dockerfile \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --set-env-vars ADK_MODEL=gemini-3.5-flash-lite,USE_SECRET_MANAGER=true,INTEGRATION_MODE=auto
+  --image "${IMAGE}" \
+  --project "${PROJECT_ID}" \
+  --region "${REGION}" \
+  --no-allow-unauthenticated \
+  --set-env-vars APP_ENV=prod,LOG_JSON=true,USE_SECRET_MANAGER=true,ADK_MODEL=gemini-3.5-flash-lite,INTEGRATION_MODE=live,SEARCH_MODE=live,CRM_BACKEND=postgres,ARTIFACT_BACKEND=gcs,QUEUE_BACKEND=cloud_tasks
 ```
 
-*(After deploying, retrieve your live URL via `gcloud run services describe dealpilot --region us-central1 --format='value(status.url)'` and verify the `/health` probe.)*
+*(Grant IAM `roles/run.invoker` only to authorized org users, IAP, or the Cloud Tasks service account. Verify `/health` with an identity token.)*
 
 ---
 
-## Automated Tests & Demo Recording
+## Quality Gates, Tests & Demo Recording
 
 ```bash
-# Run full unit, MCP stdio protocol, ADK McpToolset, config hygiene, and eval tests
-pytest -v
+# Run test suite with coverage enforcement (>=80%)
+uv run pytest -v --cov
 
-# Re-record Web UI demo video (MP4), README GIF, and screenshots
-pip install -r requirements-dev.txt
-python scripts/record_demo.py
+# Static analysis, formatting, type-checking, SAST & dependency audit
+uv run ruff check .
+uv run mypy .
+uv run bandit -c pyproject.toml -r agents db mcp_servers models prompts security services tools ui utils config.py main.py
+uv run pip-audit
+
+# Optional: re-record demo screenshots/videos locally
+uv sync --extra demo
+uv run python scripts/record_demo.py
 ```
 
 ---
@@ -195,12 +218,17 @@ python scripts/record_demo.py
 
 | Component | Technology |
 |---|---|
-| Agent Framework | Google ADK (`SequentialAgent`, `LlmAgent`, `McpToolset`) |
-| LLM | Gemini 3.5 Flash-Lite (`config.py`) |
-| MCP Protocol | Python `mcp` (FastMCP `stdio` servers) |
-| Web Search | Tavily API (optional) + `ddgs` (DuckDuckGo live news/text) |
-| Google APIs | `google-api-python-client` (Calendar v3 & Gmail v1 inside MCP servers) |
-| Web UI | FastAPI + Uvicorn + Jinja2 |
-| Security | Google Cloud Secret Manager, Prompt Sanitization, PII Masking (`stderr`) |
-| Containerization | Docker (non-root `appuser`, `.dockerignore`, `/health`) -> Cloud Run |
-| Testing & Media | `pytest`, `pytest-asyncio`, Playwright, PyAV, Pillow |
+| Agent Framework | Google ADK (`LlmAgent`, `SequentialAgent`, `McpToolset`) |
+| LLM Models | Gemini 3.5 Flash-Lite (runtime) & Gemini 3.6 Flash (eval judge) via `config.py` |
+| MCP Protocol | Python `mcp` (4 hardened FastMCP `stdio` servers) |
+| Persistence & Queue | SQLAlchemy 2.x (async), Alembic, PostgreSQL (`psycopg`) / SQLite (`aiosqlite`), Google Cloud Tasks |
+| Web UI & API | FastAPI + Uvicorn + Jinja2 (`autoescape=True`) + Server-Sent Events (SSE) |
+| External Integrations | HubSpot CRM, Tavily / DuckDuckGo (`ddgs`), Google Calendar v3 & Gmail v1 |
+| Security & Telemetry | GCP Secret Manager, `cryptography` (Fernet), `pydantic-settings` (`SecretStr`), OpenTelemetry, PII-redacting JSON logs |
+| Packaging & QA | PEP 621 `pyproject.toml`, `uv` + `uv.lock`, `pytest`, `ruff`, `mypy`, `bandit`, `pip-audit` |
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE). See [`SECURITY.md`](SECURITY.md) for security reporting and production hardening guidance.

@@ -9,44 +9,180 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test-and-eval:
-    name: Pytest & Offline MCP Eval
+  lint-type-security:
+    name: Lint, Format, Type-Check & Security
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v6.1.0
+        with:
+          enable-cache: true
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-          cache: "pip"
 
-      - name: Install dependencies
+      - name: Sync locked dev dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run Ruff lint checks
+        run: uv run ruff check .
+
+      - name: Run Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Run Mypy static type analysis
+        run: uv run mypy .
+
+      - name: Run Bandit SAST scan
+        run: >
+          uv run bandit -ll -r
+          agents config.py db main.py mcp_servers models prompts
+          security services tools ui utils worker.py
+
+      - name: Audit locked dependencies with pip-audit
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          uv export --frozen --no-emit-project --no-dev --no-hashes -o /tmp/requirements-audit.txt
+          uv run pip-audit --strict --no-deps --disable-pip --progress-spinner off -r /tmp/requirements-audit.txt
 
-      - name: Run unit, FastMCP stdio, ADK McpToolset & hygiene tests
-        run: python -m pytest -v
-
-      - name: Run offline Agent Evaluation Suite (real FastMCP stdio + deterministic rubric)
-        run: python eval/run_eval.py --mode mock --personas sdr_001 sdr_002 --top-n 3 --search-mode mock --output-dir /tmp/eval_ci
-
-  docker-build:
-    name: Docker Hardening & Health Probe
+  secret-scan:
+    name: Secret Scan (Gitleaks)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Scan repository for leaked secrets
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  test-and-eval:
+    name: Pytest & Replay Eval (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Build Docker image
+      - name: Install uv
+        uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v6.1.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync locked dev dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run test suite with 80% coverage gate
+        run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=80 -v
+
+      - name: Run decontaminated holdout replay evaluation
+        run: >
+          uv run python -m eval.run_eval
+          --mode replay
+          --dataset eval/datasets/holdout_leads.csv
+          --personas sdr_001 sdr_002
+          --top-n 3
+          --output-dir /tmp/eval_ci
+
+      - name: Run adversarial safety replay evaluation
+        run: >
+          uv run python -m eval.run_eval
+          --mode replay
+          --dataset eval/datasets/adversarial_leads.csv
+          --personas sdr_001 sdr_002
+          --top-n 3
+          --output-dir /tmp/eval_ci/adversarial
+
+      - name: Upload evaluation report artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: eval-report-py${{ matrix.python-version }}
+          path: /tmp/eval_ci
+          retention-days: 14
+
+  docker-verify:
+    name: Docker Build, Runtime Smoke & Trivy Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build production container image
         run: docker build -t dealpilot:ci -f docker/Dockerfile .
 
-      - name: Verify non-root user & /health endpoint
+      - name: Verify non-root container UID
         run: |
           UID_OUT=$(docker run --rm --entrypoint id dealpilot:ci -u)
           echo "Container UID: $UID_OUT"
           test "$UID_OUT" != "0"
-          docker run --rm --entrypoint python dealpilot:ci -c "from fastapi.testclient import TestClient; from ui.app import app; r = TestClient(app).get('/health'); assert r.status_code == 200"
+
+      - name: Boot real container, probe /health + /ready, and verify graceful SIGTERM
+        run: |
+          set -euo pipefail
+          docker run -d --name dp-smoke \
+            -e APP_ENV=dev \
+            -e DATABASE_URL=sqlite:////tmp/smoke.db \
+            -e SEARCH_MODE=mock \
+            -e INTEGRATION_MODE=mock \
+            -p 18080:8080 \
+            dealpilot:ci web
+
+          trap 'docker rm -f dp-smoke >/dev/null 2>&1 || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/health >/dev/null && curl -fsS http://127.0.0.1:18080/ready >/dev/null; then
+              echo "Container /health and /ready probes succeeded on attempt $i."
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "Container failed /health or /ready probes:"
+              docker logs dp-smoke
+              exit 1
+            fi
+            sleep 1
+          done
+
+          docker stop -t 10 dp-smoke
+          EXIT_CODE=$(docker inspect dp-smoke --format='{{.State.ExitCode}}')
+          echo "Graceful SIGTERM exit code: $EXIT_CODE"
+          test "$EXIT_CODE" -eq 0
+          docker rm dp-smoke
+          trap - EXIT
+
+      - name: Scan container image for HIGH/CRITICAL vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: dealpilot:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH

@@ -1,19 +1,27 @@
 {
   "sdr_id": "sdr_002",
   "sdr_name": "Kevin",
+  "email": "kevin@example.com",
+  "timezone": "Asia/Bangkok",
+  "locale": "en",
   "style_description": "Casual style, very brief, modern, conversational and fast. Likes to start with news highlights or interesting details about the prospect's company. Often starts with 'Hi [Name],' and ends with 'Thanks,' or 'Talk soon, Kevin'.",
+  "approved_value_props": [
+    "AI-assisted account research and daily briefing prep that cuts manual SDR research overhead by up to 30% in internal benchmarks without adding headcount.",
+    "Fast, workflow-ready outreach drafting and follow-up cadence suggestions tailored to each account's latest verified milestones.",
+    "Human-reviewed automation that removes repetitive ops triage busywork so lean revenue teams stay focused on live conversations."
+  ],
   "past_emails": [
     {
-      "subject": "Loved Stripe's latest global billing rollout!",
-      "body": "Hi Alice,\n\nI just saw the latest updates around Stripe's global billing tools—huge milestone!\n\nWhen scaling volume this fast, enterprise ops teams usually hit manual review bottlenecks. We build AI Agents that cut operational triage time by 35% without adding headcount.\n\nDo you have 10 minutes for a quick chat this week? Let me know what day works best!\n\nThanks,\nKevin"
+      "subject": "Loved Northstar Ledger's global billing rollout!",
+      "body": "Hi Marcus,\n\nSaw the news on Northstar Ledger Systems' multi-region billing launch—huge milestone!\n\nWhen volume scales that fast, lean revenue teams usually hit manual account-prep bottlenecks. We built AI-assisted daily briefings that cut manual research overhead by up to 30% without adding headcount, with full human review before anything goes out.\n\nGot 10 minutes for a quick chat this week? Let me know what day works best!\n\nThanks,\nKevin"
     },
     {
-      "subject": "Quick thought on Datadog's newest observability release",
-      "body": "Hi Charlie,\n\nSaw Datadog's recent observability feature announcements and really liked the direction.\n\nWith customer workloads growing fast, are your ops teams seeing alert triage backlogs? We recently helped an enterprise infra team speed up workflow routing by 35%.\n\nOpen to a casual 10-minute chat next Tuesday afternoon?\n\nTalk soon,\nKevin"
+      "subject": "Quick thought on Verve Telemetry's newest release",
+      "body": "Hi Priya,\n\nJust read about Verve Telemetry Labs' latest observability release—really impressive momentum.\n\nWith enterprise demand picking up, are your reps losing hours to repetitive ops triage busywork? Our human-reviewed workflow pulls verified account context and drafts tailored follow-ups so your team stays in live conversations.\n\nOpen to a casual 10-minute chat next Tuesday afternoon?\n\nTalk soon,\nKevin"
     },
     {
-      "subject": "Snowflake's AI data cloud momentum & workflow speed",
-      "body": "Hi Evan,\n\nI've been following Snowflake's recent AI data cloud updates—super impressive momentum!\n\nWith enterprise demand growing this fast, I imagine your governance and ops teams are stretched thin. We built an AI assistant that automates compliance prep, cutting manual hours in half.\n\nFree for a quick 15-minute call this Thursday at 2 PM? Would love to share a couple of ideas.\n\nTalk soon,\nKevin"
+      "subject": "Cobalt Mesh Data momentum & faster account prep",
+      "body": "Hi Daniel,\n\nBeen following Cobalt Mesh Data's regulated data-cloud expansion—awesome progress!\n\nWhen enterprise deals stack up quickly, manual research and follow-up prep can slow the whole desk down. We help lean teams cut daily research overhead by up to 30% with workflow-ready briefings tailored to verified account milestones.\n\nFree for a quick 15-minute call Thursday at 2 PM? Would love to swap a couple of ideas.\n\nTalk soon,\nKevin"
     }
   ]
 }

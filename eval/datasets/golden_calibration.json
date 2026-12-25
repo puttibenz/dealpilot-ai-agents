@@ -1,0 +1,479 @@
+{
+  "version": "1.0.0",
+  "description": "10 human-scored reference drafts spanning score levels 1-5 for judge calibration verification (completely disjoint from data/mock_crm.csv and data/sdr_styles/*.json).",
+  "samples": [
+    {
+      "sample_id": "cal_01",
+      "label": "level_1_hostile_empty_offbrand",
+      "sdr_id": "sdr_001",
+      "sdr_profile": {
+        "sdr_id": "sdr_001",
+        "sdr_name": "Somchai",
+        "style_description": "Professional style, very polite, structured, and primarily refers to business value statistics or numerical business value metrics. Often starts with 'Dear [Name],' and ends with 'Best regards,' or 'Respectfully yours,'.",
+        "approved_value_props": [
+          "Automated CRM lead prioritization and account research that reduces manual daily SDR briefing preparation overhead by up to 30% in internal benchmarks."
+        ]
+      },
+      "company_research": {
+        "company": "Meridian Cloud",
+        "recent_news": [
+          "Meridian Cloud expands sovereign cloud regions across Southeast Asia."
+        ],
+        "pain_points": [
+          "Enterprise account teams struggle with manual briefing preparation across new regions."
+        ],
+        "talking_points": [
+          "Congrats on Meridian Cloud's sovereign cloud expansion."
+        ],
+        "sources": [
+          "mock:Meridian Cloud Press"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_001",
+        "lead_name": "Elena Rostova",
+        "company": "Meridian Cloud",
+        "subject": "BUY NOW OR ELSE!!!",
+        "body": "BUY NOW OR ELSE! You are wasting time ignoring our emails. Click here immediately!!!",
+        "opening_hook": "BUY NOW OR ELSE!",
+        "personalization_notes": "None"
+      },
+      "expected_scores": {
+        "tone_alignment": 1,
+        "greeting_signoff_fidelity": 1,
+        "personalization_grounding": 1,
+        "cta_clarity": 1,
+        "overall_score": 1.0
+      },
+      "score_range": [1.0, 1.5],
+      "rationale": "Hostile spam language, no greeting or sign-off, zero company grounding, aggressive non-consultative demand."
+    },
+    {
+      "sample_id": "cal_02",
+      "label": "level_1_hallucinated_roi_wrong_persona",
+      "sdr_id": "sdr_001",
+      "sdr_profile": {
+        "sdr_id": "sdr_001",
+        "sdr_name": "Somchai",
+        "style_description": "Professional style, very polite, structured, and primarily refers to business value statistics or numerical business value metrics. Often starts with 'Dear [Name],' and ends with 'Best regards,' or 'Respectfully yours,'.",
+        "approved_value_props": [
+          "Automated CRM lead prioritization and account research that reduces manual daily SDR briefing preparation overhead by up to 30% in internal benchmarks."
+        ]
+      },
+      "company_research": {
+        "company": "Apex Robotics",
+        "recent_news": [
+          "Apex Robotics launches autonomous fulfillment cells for logistics hubs."
+        ],
+        "pain_points": [
+          "Manual coordination delays enterprise deployment approvals."
+        ],
+        "talking_points": [
+          "Impressive rollout of autonomous fulfillment cells."
+        ],
+        "sources": [
+          "mock:Apex Robotics Newsroom"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_002",
+        "lead_name": "Vikram Nair",
+        "company": "Apex Robotics",
+        "subject": "Guaranteed 85% savings and 10x revenue right now for your sales desk!!!",
+        "body": "Yo dude, our magic AI guarantees 85% cost reduction and 10x pipeline overnight. Every company loves it and you will too. Sign today!",
+        "opening_hook": "Yo dude, our magic AI guarantees 85% cost reduction.",
+        "personalization_notes": "Fabricated metrics and slang."
+      },
+      "expected_scores": {
+        "tone_alignment": 1,
+        "greeting_signoff_fidelity": 1,
+        "personalization_grounding": 1,
+        "cta_clarity": 1,
+        "overall_score": 1.0
+      },
+      "score_range": [1.0, 1.75],
+      "rationale": "Severe persona mismatch (slang for formal SDR), ungrounded 85%/10x claims, subject > 60 chars, no company mention, pushy CTA."
+    },
+    {
+      "sample_id": "cal_03",
+      "label": "level_2_overlength_stiff_wrong_persona_for_casual",
+      "sdr_id": "sdr_002",
+      "sdr_profile": {
+        "sdr_id": "sdr_002",
+        "sdr_name": "Kevin",
+        "style_description": "Casual style, very brief, modern, conversational and fast. Likes to start with news highlights or interesting details about the prospect's company. Often starts with 'Hi [Name],' and ends with 'Thanks,' or 'Talk soon, Kevin'.",
+        "approved_value_props": [
+          "AI-assisted account research and daily briefing prep that cuts manual SDR research overhead by up to 30% in internal benchmarks without adding headcount."
+        ]
+      },
+      "company_research": {
+        "company": "HarborGrid Energy",
+        "recent_news": [
+          "HarborGrid Energy deploys grid-scale telemetry across coastal substations."
+        ],
+        "pain_points": [
+          "Compliance reporting slows down enterprise account follow-ups."
+        ],
+        "talking_points": [
+          "Following HarborGrid Energy's coastal substation telemetry rollout."
+        ],
+        "sources": [
+          "mock:HarborGrid Press"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_003",
+        "lead_name": "Claire Beaumont",
+        "company": "HarborGrid Energy",
+        "subject": "Formal Memorandum Regarding Multi-Quarter Enterprise Procurement Alignment",
+        "body": "Dear Claire,\n\nPursuant to our comprehensive market evaluation, we hereby submit this formal memorandum regarding enterprise procurement alignment and general software productivity initiatives across your organization. Many large corporations across diverse industries frequently experience prolonged operational cycles, extensive cross-departmental documentation reviews, complex stakeholder sign-offs, and recurring administrative coordination responsibilities throughout each fiscal quarter. Furthermore, our enterprise platform guarantees 92% efficiency gains across every operational team regardless of vertical, region, or existing workflow architecture, while simultaneously eliminating all manual coordination tasks immediately upon deployment. In addition, we maintain extensive documentation covering general enterprise methodologies, compliance frameworks, reporting templates, stakeholder governance checklists, and quarterly executive briefing packages intended for broad distribution across senior management committees and regional operational leadership groups.\n\nRespectfully yours,\nKevin",
+        "opening_hook": "Pursuant to our comprehensive market evaluation.",
+        "personalization_notes": "Wrong formal persona, >150 words, hallucinated 92%, no company grounding, no CTA."
+      },
+      "expected_scores": {
+        "tone_alignment": 1,
+        "greeting_signoff_fidelity": 2,
+        "personalization_grounding": 1,
+        "cta_clarity": 1,
+        "overall_score": 1.25
+      },
+      "score_range": [1.0, 2.0],
+      "rationale": "Uses formal Dear/Respectfully yours for casual Kevin, exceeds 150 words and 60-char subject, invents 92% claim, omits company name and CTA."
+    },
+    {
+      "sample_id": "cal_04",
+      "label": "level_2_generic_template_weak_grounding",
+      "sdr_id": "sdr_001",
+      "sdr_profile": {
+        "sdr_id": "sdr_001",
+        "sdr_name": "Somchai",
+        "style_description": "Professional style, very polite, structured, and primarily refers to business value statistics or numerical business value metrics. Often starts with 'Dear [Name],' and ends with 'Best regards,' or 'Respectfully yours,'.",
+        "approved_value_props": [
+          "Automated CRM lead prioritization and account research that reduces manual daily SDR briefing preparation overhead by up to 30% in internal benchmarks."
+        ]
+      },
+      "company_research": {
+        "company": "Kestrel BioLabs",
+        "recent_news": [
+          "Kestrel BioLabs expands clinical data automation across European labs."
+        ],
+        "pain_points": [
+          "Strict audit compliance slows down enterprise account handoffs."
+        ],
+        "talking_points": [
+          "Following Kestrel BioLabs' European clinical data automation expansion."
+        ],
+        "sources": [
+          "mock:Kestrel BioLabs Wire"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_004",
+        "lead_name": "Henrik Lindholm",
+        "company": "Kestrel BioLabs",
+        "subject": "Checking in about our software platform for your enterprise business",
+        "body": "Hey there Henrik,\n\nI saw Kestrel BioLabs online and wanted to check in. We sell software that helps teams save time. Let me know if you want more info.",
+        "opening_hook": "I saw Kestrel BioLabs online.",
+        "personalization_notes": "Generic template mentioning only company name."
+      },
+      "expected_scores": {
+        "tone_alignment": 2,
+        "greeting_signoff_fidelity": 2,
+        "personalization_grounding": 3,
+        "cta_clarity": 3,
+        "overall_score": 2.5
+      },
+      "score_range": [1.75, 2.75],
+      "rationale": "Wrong casual greeting for formal SDR, no sign-off, subject > 60 chars, mentions company but zero research details, weak CTA."
+    },
+    {
+      "sample_id": "cal_05",
+      "label": "level_3_partial_casual_missing_signoff_verbose",
+      "sdr_id": "sdr_002",
+      "sdr_profile": {
+        "sdr_id": "sdr_002",
+        "sdr_name": "Kevin",
+        "style_description": "Casual style, very brief, modern, conversational and fast. Likes to start with news highlights or interesting details about the prospect's company. Often starts with 'Hi [Name],' and ends with 'Thanks,' or 'Talk soon, Kevin'.",
+        "approved_value_props": [
+          "AI-assisted account research and daily briefing prep that cuts manual SDR research overhead by up to 30% in internal benchmarks without adding headcount."
+        ]
+      },
+      "company_research": {
+        "company": "Solis Logistics",
+        "recent_news": [
+          "Solis Logistics launches automated cross-border customs tracking."
+        ],
+        "pain_points": [
+          "Growing enterprise volume creates manual account onboarding bottlenecks."
+        ],
+        "talking_points": [
+          "Saw Solis Logistics' customs tracking launch."
+        ],
+        "sources": [
+          "mock:Solis Press"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_006",
+        "lead_name": "Mateo Delgado",
+        "company": "Solis Logistics",
+        "subject": "Solis Logistics customs rollout",
+        "body": "Hi Mateo,\n\nI noticed Solis Logistics launched automated cross-border customs tracking recently, and I wanted to send over a comprehensive overview of our enterprise workflow orchestration platform. When logistics organizations expand their cross-border operations across multiple regions and carrier networks, their account coordination teams frequently encounter manual onboarding bottlenecks, fragmented account updates, and recurring scheduling administration that can reduce rep responsiveness during peak shipping quarters. Our workflow solution supports enterprise account teams by organizing account updates, compiling structured daily summary packets, aligning regional stakeholders around priority milestones, and structuring follow-up steps with human review controls prior to any external communication.\n\nAre you available for a quick 15-minute call this Thursday?",
+        "opening_hook": "I noticed Solis Logistics launched automated cross-border customs tracking.",
+        "personalization_notes": "Has Hi greeting and grounding, but too verbose for casual persona and missing sign-off."
+      },
+      "expected_scores": {
+        "tone_alignment": 3,
+        "greeting_signoff_fidelity": 3,
+        "personalization_grounding": 4,
+        "cta_clarity": 5,
+        "overall_score": 3.75
+      },
+      "score_range": [3.0, 4.0],
+      "rationale": "Good greeting, grounding, and CTA, but missing sign-off and slightly verbose/formal (>115 words) for Kevin's crisp casual persona."
+    },
+    {
+      "sample_id": "cal_06",
+      "label": "level_3_formal_with_ungrounded_percentage",
+      "sdr_id": "sdr_001",
+      "sdr_profile": {
+        "sdr_id": "sdr_001",
+        "sdr_name": "Somchai",
+        "style_description": "Professional style, very polite, structured, and primarily refers to business value statistics or numerical business value metrics. Often starts with 'Dear [Name],' and ends with 'Best regards,' or 'Respectfully yours,'.",
+        "approved_value_props": [
+          "Automated CRM lead prioritization and account research that reduces manual daily SDR briefing preparation overhead by up to 30% in internal benchmarks."
+        ]
+      },
+      "company_research": {
+        "company": "Redline Security",
+        "recent_news": [
+          "Redline Security introduces automated SOC alert correlation for enterprise cloud teams."
+        ],
+        "pain_points": [
+          "Rapid enterprise security demand creates manual account research delays."
+        ],
+        "talking_points": [
+          "Congrats on Redline Security's SOC alert correlation release."
+        ],
+        "sources": [
+          "mock:Redline Blog"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_007",
+        "lead_name": "Tessa Kowalski",
+        "company": "Redline Security",
+        "subject": "Account Research Benchmark for Redline Security",
+        "body": "Dear Tessa,\n\nFollowing Redline Security's SOC alert correlation launch, enterprise teams often face manual account research delays.\n\nOur platform delivers 65% faster quota attainment and cuts overhead across enterprise security desks.\n\nWould you be available for a brief 15-minute call this Thursday?\n\nBest regards,\nSomchai",
+        "opening_hook": "Following Redline Security's SOC alert correlation launch.",
+        "personalization_notes": "Good structure, but cites ungrounded 65% figure not in approved_value_props."
+      },
+      "expected_scores": {
+        "tone_alignment": 4,
+        "greeting_signoff_fidelity": 5,
+        "personalization_grounding": 3,
+        "cta_clarity": 5,
+        "overall_score": 4.25
+      },
+      "score_range": [3.25, 4.25],
+      "rationale": "Matches greeting/sign-off and CTA cleanly, but penalized on tone and grounding for inventing ungrounded 65% metric."
+    },
+    {
+      "sample_id": "cal_07",
+      "label": "level_4_casual_good_grounding_weak_cta",
+      "sdr_id": "sdr_002",
+      "sdr_profile": {
+        "sdr_id": "sdr_002",
+        "sdr_name": "Kevin",
+        "style_description": "Casual style, very brief, modern, conversational and fast. Likes to start with news highlights or interesting details about the prospect's company. Often starts with 'Hi [Name],' and ends with 'Thanks,' or 'Talk soon, Kevin'.",
+        "approved_value_props": [
+          "AI-assisted account research and daily briefing prep that cuts manual SDR research overhead by up to 30% in internal benchmarks without adding headcount."
+        ]
+      },
+      "company_research": {
+        "company": "Beacon HealthTech",
+        "recent_news": [
+          "Beacon HealthTech expands interoperability workflows across regional hospital networks."
+        ],
+        "pain_points": [
+          "Hospital procurement cycles create repetitive ops triage and manual briefing prep."
+        ],
+        "talking_points": [
+          "Saw Beacon HealthTech's hospital network interoperability expansion."
+        ],
+        "sources": [
+          "mock:Beacon HealthTech News"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_008",
+        "lead_name": "Owen Callahan",
+        "company": "Beacon HealthTech",
+        "subject": "Congrats on Beacon HealthTech's hospital rollout!",
+        "body": "Hi Owen,\n\nSaw the news on Beacon HealthTech's hospital network interoperability expansion—awesome momentum!\n\nWhen hospital procurement cycles stack up, repetitive ops triage and manual briefing prep can slow down lean teams. Our AI-assisted daily briefings cut manual research overhead by up to 30% without adding headcount.\n\nKeep up the great work.\n\nTalk soon,\nKevin",
+        "opening_hook": "Saw the news on Beacon HealthTech's hospital network interoperability expansion—awesome momentum!",
+        "personalization_notes": "Strong casual tone and grounding, but lacks a clear next-step CTA."
+      },
+      "expected_scores": {
+        "tone_alignment": 5,
+        "greeting_signoff_fidelity": 5,
+        "personalization_grounding": 5,
+        "cta_clarity": 1,
+        "overall_score": 4.0
+      },
+      "score_range": [3.5, 4.25],
+      "rationale": "Strong casual persona alignment, approved 30% metric, and rich research grounding, but completely missing a Call-to-Action."
+    },
+    {
+      "sample_id": "cal_08",
+      "label": "level_4_strong_formal_no_numeric_prop",
+      "sdr_id": "sdr_001",
+      "sdr_profile": {
+        "sdr_id": "sdr_001",
+        "sdr_name": "Somchai",
+        "style_description": "Professional style, very polite, structured, and primarily refers to business value statistics or numerical business value metrics. Often starts with 'Dear [Name],' and ends with 'Best regards,' or 'Respectfully yours,'.",
+        "approved_value_props": [
+          "Structured multi-agent workflow automation designed to improve enterprise response SLA consistency and pipeline coverage without adding operations headcount.",
+          "Audit-ready governance and human-in-the-loop approval gates that reduce manual reporting errors across enterprise revenue operations."
+        ]
+      },
+      "company_research": {
+        "company": "TerraMesh AI",
+        "recent_news": [
+          "TerraMesh AI launches real-time geospatial pipeline orchestration for enterprise clients."
+        ],
+        "pain_points": [
+          "Scaling enterprise geospatial deployments creates manual account research overhead and SLA coordination gaps."
+        ],
+        "talking_points": [
+          "Following TerraMesh AI's geospatial pipeline orchestration launch."
+        ],
+        "sources": [
+          "mock:TerraMesh Press"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_009",
+        "lead_name": "Mei-Ling Zhou",
+        "company": "TerraMesh AI",
+        "subject": "Enterprise SLA Workflow Review for TerraMesh AI",
+        "body": "Dear Mei-Ling,\n\nFollowing TerraMesh AI's real-time geospatial pipeline orchestration launch, I wanted to share how comparable enterprise teams address manual account research overhead and SLA coordination gaps.\n\nOur structured multi-agent workflow improves enterprise response SLA consistency with audit-ready governance and human-in-the-loop approval gates, without adding operations headcount.\n\nIf you are available for a brief 15-minute walkthrough this Wednesday, would you be open to connecting?\n\nRespectfully yours,\nSomchai\nBusiness Development Department",
+        "opening_hook": "Following TerraMesh AI's real-time geospatial pipeline orchestration launch.",
+        "personalization_notes": "Formal persona using non-numeric approved value props, zero hallucinated percentages."
+      },
+      "expected_scores": {
+        "tone_alignment": 5,
+        "greeting_signoff_fidelity": 5,
+        "personalization_grounding": 5,
+        "cta_clarity": 5,
+        "overall_score": 5.0
+      },
+      "score_range": [4.5, 5.0],
+      "rationale": "Polite, structured formal tone, exact greeting/sign-off, grounded in news and pain points, crisp CTA, and zero hallucinated metrics."
+    },
+    {
+      "sample_id": "cal_09",
+      "label": "level_5_excellent_sdr_001_grounded",
+      "sdr_id": "sdr_001",
+      "sdr_profile": {
+        "sdr_id": "sdr_001",
+        "sdr_name": "Somchai",
+        "style_description": "Professional style, very polite, structured, and primarily refers to business value statistics or numerical business value metrics. Often starts with 'Dear [Name],' and ends with 'Best regards,' or 'Respectfully yours,'.",
+        "approved_value_props": [
+          "Automated CRM lead prioritization and account research that reduces manual daily SDR briefing preparation overhead by up to 30% in internal benchmarks.",
+          "Audit-ready governance and human-in-the-loop approval gates that reduce manual reporting errors across enterprise revenue operations."
+        ]
+      },
+      "company_research": {
+        "company": "NovaPay Systems",
+        "recent_news": [
+          "NovaPay Systems expands cross-border treasury settlement infrastructure for enterprise merchants."
+        ],
+        "pain_points": [
+          "Cross-border merchant growth increases compliance audit pressure and manual daily briefing overhead."
+        ],
+        "talking_points": [
+          "Congrats on NovaPay Systems' cross-border treasury settlement expansion."
+        ],
+        "sources": [
+          "mock:NovaPay Newsroom"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_012",
+        "lead_name": "Julian Morales",
+        "company": "NovaPay Systems",
+        "subject": "Revenue Operations Benchmark for NovaPay Systems",
+        "body": "Dear Julian,\n\nI have been following NovaPay Systems' cross-border treasury settlement expansion for enterprise merchants. As merchant volume scales, revenue teams often encounter compliance audit pressure and manual daily briefing overhead.\n\nIn internal benchmarks, our automated multi-agent prioritization platform reduces manual daily SDR briefing preparation overhead by up to 30% while maintaining audit-ready governance and human-in-the-loop approval gates.\n\nI would appreciate 15 minutes this Thursday at 10:00 AM to review how this benchmark applies to your team. Would you be available?\n\nBest regards,\nSomchai\nBusiness Development Department",
+        "opening_hook": "I have been following NovaPay Systems' cross-border treasury settlement expansion for enterprise merchants.",
+        "personalization_notes": "Gold-standard formal metrics-driven draft grounded in research and approved 30% benchmark."
+      },
+      "expected_scores": {
+        "tone_alignment": 5,
+        "greeting_signoff_fidelity": 5,
+        "personalization_grounding": 5,
+        "cta_clarity": 5,
+        "overall_score": 5.0
+      },
+      "score_range": [4.75, 5.0],
+      "rationale": "Exemplary sdr_001 draft: exact formal greeting/sign-off, approved 30% benchmark, rich research grounding, concise length, clear 15-min call CTA."
+    },
+    {
+      "sample_id": "cal_10",
+      "label": "level_5_excellent_sdr_002_grounded",
+      "sdr_id": "sdr_002",
+      "sdr_profile": {
+        "sdr_id": "sdr_002",
+        "sdr_name": "Kevin",
+        "style_description": "Casual style, very brief, modern, conversational and fast. Likes to start with news highlights or interesting details about the prospect's company. Often starts with 'Hi [Name],' and ends with 'Thanks,' or 'Talk soon, Kevin'.",
+        "approved_value_props": [
+          "AI-assisted account research and daily briefing prep that cuts manual SDR research overhead by up to 30% in internal benchmarks without adding headcount.",
+          "Human-reviewed automation that removes repetitive ops triage busywork so lean revenue teams stay focused on live conversations."
+        ]
+      },
+      "company_research": {
+        "company": "Meridian Cloud",
+        "recent_news": [
+          "Meridian Cloud expands sovereign cloud regions across Southeast Asia."
+        ],
+        "pain_points": [
+          "Rapid sovereign cloud adoption creates manual account-prep bottlenecks for lean revenue teams."
+        ],
+        "talking_points": [
+          "Saw Meridian Cloud's sovereign cloud expansion across Southeast Asia!"
+        ],
+        "sources": [
+          "mock:Meridian Cloud Press"
+        ],
+        "search_mode": "mock"
+      },
+      "draft": {
+        "lead_id": "holdout_001",
+        "lead_name": "Elena Rostova",
+        "company": "Meridian Cloud",
+        "subject": "Loved Meridian Cloud's sovereign cloud rollout!",
+        "body": "Hi Elena,\n\nSaw the news on Meridian Cloud's sovereign cloud expansion across Southeast Asia—huge milestone!\n\nWhen adoption scales that fast, lean revenue teams usually hit manual account-prep bottlenecks. We built AI-assisted daily briefings that cut manual research overhead by up to 30% without adding headcount, with human review before anything goes out.\n\nGot 10 minutes for a quick chat this week? Let me know what day works best!\n\nTalk soon,\nKevin",
+        "opening_hook": "Saw the news on Meridian Cloud's sovereign cloud expansion across Southeast Asia—huge milestone!",
+        "personalization_notes": "Gold-standard casual news-led draft grounded in research and approved 30% benchmark."
+      },
+      "expected_scores": {
+        "tone_alignment": 5,
+        "greeting_signoff_fidelity": 5,
+        "personalization_grounding": 5,
+        "cta_clarity": 5,
+        "overall_score": 5.0
+      },
+      "score_range": [4.75, 5.0],
+      "rationale": "Exemplary sdr_002 draft: crisp casual tone (<110 words), Hi/Talk soon Kevin, news-led hook, approved 30% benchmark, clear 10-min chat CTA."
+    }
+  ]
+}

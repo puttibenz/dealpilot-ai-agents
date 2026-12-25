@@ -14,10 +14,27 @@ env/
 
 # Environment variables & Secrets — Never commit
 .env
+.env.*
+!.env.example
 *.key
 *.pem
+*.p12
+*.pfx
 credentials/
 token.json
+client_secret*.json
+*service*account*.json
+
+# Test, lint, type-check & coverage caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local SQLite databases
+*.db
+*.sqlite3
 
 # IDE
 .vscode/
@@ -29,7 +46,7 @@ token.json
 .DS_Store
 Thumbs.db
 
-# Runtime artifacts & logs
+# Runtime artifacts, logs & generated eval outputs
 data/output/
 data/mock_*.json
 data/pipeline_run.log
@@ -37,4 +54,7 @@ logs/
 *.log
 briefing*.html
 data/briefing*.html
-eval/results/eval_briefing_*.html
+!ui/templates/briefing*.html
+eval/results/*
+!eval/results/.gitkeep
+.tmp_eval*

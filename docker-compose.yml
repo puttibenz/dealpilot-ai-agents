@@ -1,0 +1,139 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dealpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dealpilot_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-dealpilot}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dealpilot} -d ${POSTGRES_DB:-dealpilot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: dev
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-dealpilot}:${POSTGRES_PASSWORD:-dealpilot_dev_password}@postgres:5432/${POSTGRES_DB:-dealpilot}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    command: ["web"]
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: dev
+      PORT: "8080"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: ${LOG_JSON:-false}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-dealpilot}:${POSTGRES_PASSWORD:-dealpilot_dev_password}@postgres:5432/${POSTGRES_DB:-dealpilot}
+      CRM_BACKEND: postgres
+      ARTIFACT_BACKEND: local
+      QUEUE_BACKEND: postgres
+      SEARCH_MODE: ${SEARCH_MODE:-auto}
+      INTEGRATION_MODE: ${INTEGRATION_MODE:-auto}
+      ALLOW_INTERACTIVE_OAUTH: "false"
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_GENAI_USE_VERTEXAI: ${GOOGLE_GENAI_USE_VERTEXAI:-false}
+      GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT:-}
+      GOOGLE_CLOUD_LOCATION: ${GOOGLE_CLOUD_LOCATION:-us-central1}
+      ADK_MODEL: ${ADK_MODEL:-gemini-3.5-flash-lite}
+      RESEARCH_MODEL: ${RESEARCH_MODEL:-}
+      WRITER_MODEL: ${WRITER_MODEL:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:-}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      SESSION_SECRET_KEY: ${SESSION_SECRET_KEY:-dev-local-compose-session-key-change-me}
+      ALLOWED_BRIEFING_DOMAINS: ${ALLOWED_BRIEFING_DOMAINS:-example.com}
+      EMERGENCY_KILL_SWITCH: ${EMERGENCY_KILL_SWITCH:-false}
+    volumes:
+      - dealpilot_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    command: ["worker"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: dev
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: ${LOG_JSON:-false}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-dealpilot}:${POSTGRES_PASSWORD:-dealpilot_dev_password}@postgres:5432/${POSTGRES_DB:-dealpilot}
+      CRM_BACKEND: postgres
+      ARTIFACT_BACKEND: local
+      QUEUE_BACKEND: postgres
+      SEARCH_MODE: ${SEARCH_MODE:-auto}
+      INTEGRATION_MODE: ${INTEGRATION_MODE:-auto}
+      ALLOW_INTERACTIVE_OAUTH: "false"
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_GENAI_USE_VERTEXAI: ${GOOGLE_GENAI_USE_VERTEXAI:-false}
+      GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT:-}
+      GOOGLE_CLOUD_LOCATION: ${GOOGLE_CLOUD_LOCATION:-us-central1}
+      ADK_MODEL: ${ADK_MODEL:-gemini-3.5-flash-lite}
+      RESEARCH_MODEL: ${RESEARCH_MODEL:-}
+      WRITER_MODEL: ${WRITER_MODEL:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:-}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      SESSION_SECRET_KEY: ${SESSION_SECRET_KEY:-dev-local-compose-session-key-change-me}
+      ALLOWED_BRIEFING_DOMAINS: ${ALLOWED_BRIEFING_DOMAINS:-example.com}
+      EMERGENCY_KILL_SWITCH: ${EMERGENCY_KILL_SWITCH:-false}
+    volumes:
+      - dealpilot_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "from sqlalchemy import text; from db.session import get_engine; get_engine().connect().execute(text('SELECT 1'))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres_data:
+  dealpilot_data:

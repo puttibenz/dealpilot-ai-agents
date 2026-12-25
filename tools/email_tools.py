@@ -1,323 +1,414 @@
 """
-Email Tools — Gmail API Integration with local mock fallback & HTML Briefing renderer.
+Email Tools — Jinja2 Autoescaped HTML Briefing Renderer & Deduplicated Gmail API Sender.
+Enforces email/header validation, domain allowlisting, emergency kill switch, dry-run mode,
+least-privilege Gmail OAuth scopes, fail-closed live mode, and atomic mock log persistence.
 All logging writes strictly to stderr for MCP stdio safety.
 """
 
 from __future__ import annotations
 
 import base64
-import html as html_lib
 import json
-from datetime import datetime
+import math
+import os
+import tempfile
+import threading
+import uuid
+from datetime import UTC, datetime
 from email.header import Header
 from email.mime.text import MIMEText
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Literal
 
-from googleapiclient.discovery import build
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-from tools.calendar_tools import PROJECT_ROOT, get_google_credentials
+from config import PROJECT_ROOT, get_settings
+from models.schemas import EmailDeliveryResult, IntegrationError
+from security.policies import (
+    assert_briefing_recipient_allowed,
+    assert_outbound_enabled,
+    validate_email_address,
+    validate_no_crlf,
+)
+from tools.calendar_tools import GMAIL_SCOPES, get_google_credentials
 from utils.logging import log_info, log_warning
 
+_TEMPLATES_DIR = PROJECT_ROOT / "ui" / "templates"
+_JINJA_ENV = Environment(
+    loader=FileSystemLoader(str(_TEMPLATES_DIR)),
+    autoescape=select_autoescape(["html", "xml"]),
+)
+_DEFAULT_API_TIMEOUT_SECONDS = 15.0
+_MOCK_EMAIL_LOCK = threading.Lock()
 
-def _esc(value: object) -> str:
-    return html_lib.escape(str(value or ""))
+
+def _load_runtime_settings() -> Any:
+    try:
+        return get_settings(load_env=True, use_cache=False)
+    except TypeError:
+        return get_settings()
+    except ValueError:
+        raw_domains = os.getenv("ALLOWED_BRIEFING_DOMAINS", "")
+        domains = [d.strip().lower().lstrip("@") for d in raw_domains.split(",") if d.strip()]
+        return SimpleNamespace(
+            app_env=os.getenv("APP_ENV", "dev").strip().lower(),
+            integration_mode=os.getenv("INTEGRATION_MODE", "auto").strip().lower(),
+            emergency_kill_switch=os.getenv("EMERGENCY_KILL_SWITCH", "false").strip().lower()
+            in {"1", "true", "yes", "on"},
+            allowed_briefing_domains=domains,
+        )
+
+
+def _resolve_integration_mode(
+    integration_mode: str | None = None, settings: Any | None = None
+) -> str:
+    candidate = integration_mode
+    if candidate is None:
+        candidate = getattr(settings, "integration_mode", None) or os.getenv(
+            "INTEGRATION_MODE", "auto"
+        )
+    mode = str(candidate).strip().lower()
+    if mode in {"auto", "live", "mock"}:
+        return mode
+    return "auto"
+
+
+def _is_retryable_google_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    if status is not None:
+        try:
+            code = int(status)
+            return code == 429 or code >= 500
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def _atomic_write_json(target_path: Path, payload: Any) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target_path.parent), prefix=f".{target_path.name}_", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, target_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _parse_deal_value(value: Any) -> float:
+    """Safely parse numeric or formatted currency strings (e.g. '$185,000') to float."""
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+        return 0.0 if (math.isnan(numeric) or math.isinf(numeric)) else numeric
+    cleaned = str(value).strip().replace("$", "").replace(",", "").strip()
+    if not cleaned:
+        return 0.0
+    try:
+        numeric = float(cleaned)
+        return 0.0 if (math.isnan(numeric) or math.isinf(numeric)) else numeric
+    except ValueError:
+        return 0.0
+
+
+def _to_plain_dict(obj: Any) -> dict[str, Any]:
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return dict(obj.model_dump(mode="json"))
+    return {}
+
+
+def _build_gmail_service(creds: Any, *, timeout: float) -> Any:
+    """Lazy-import googleapiclient and construct a Gmail v1 service client."""
+    from googleapiclient.discovery import build
+
+    try:
+        import google_auth_httplib2
+        import httplib2
+
+        authed_http = google_auth_httplib2.AuthorizedHttp(
+            creds, http=httplib2.Http(timeout=timeout)
+        )
+        return build("gmail", "v1", http=authed_http, cache_discovery=False)
+    except Exception:
+        return build("gmail", "v1", credentials=creds, cache_discovery=False)
+
+
+def _send_mime_message(
+    *,
+    to: str,
+    subject: str,
+    body: str,
+    subtype: Literal["plain", "html"],
+    integration_mode: str | None = None,
+    dry_run: bool = False,
+    allowed_domains: list[str] | tuple[str, ...] | None = None,
+    enforce_recipient_policy: bool = False,
+    timeout: float = _DEFAULT_API_TIMEOUT_SECONDS,
+    mock_log_path: Path | str | None = None,
+    token_store: Any = None,
+) -> EmailDeliveryResult:
+    """
+    Internal deduplicated MIME email sender supporting Gmail API, dry-run mode,
+    policy enforcement, fail-closed live/prod mode, and atomic mock persistence.
+    """
+    settings = _load_runtime_settings()
+    app_env = str(getattr(settings, "app_env", "dev")).strip().lower()
+    mode = _resolve_integration_mode(integration_mode, settings=settings)
+    kill_switch = bool(getattr(settings, "emergency_kill_switch", False))
+
+    recipient = validate_email_address(to)
+    clean_subject = validate_no_crlf(subject, field_name="subject")
+
+    if enforce_recipient_policy or allowed_domains is not None:
+        domains = (
+            allowed_domains
+            if allowed_domains is not None
+            else getattr(settings, "allowed_briefing_domains", [])
+        )
+        recipient = assert_briefing_recipient_allowed(recipient, domains, app_env=app_env)
+
+    assert_outbound_enabled(kill_switch=kill_switch, dry_run=dry_run)
+
+    if dry_run:
+        dry_id = f"dry_run_{uuid.uuid4().hex}"
+        log_info("Dry-run email prepared for %s (subject=%s)", recipient, clean_subject)
+        return EmailDeliveryResult(
+            sent=False,
+            recipient=recipient,
+            mode="dry_run",
+            message_id=dry_id,
+        )
+
+    if app_env == "prod" and mode == "mock":
+        raise IntegrationError("Mock email delivery is forbidden in production (APP_ENV=prod).")
+
+    strict_live = mode == "live" or app_env == "prod"
+    creds = (
+        None
+        if mode == "mock"
+        else get_google_credentials(
+            integration_mode=mode,
+            scopes=GMAIL_SCOPES,
+            token_store=token_store,
+        )
+    )
+
+    if strict_live and creds is None:
+        raise IntegrationError("Google Gmail credentials unavailable under live/production mode.")
+
+    if creds is not None:
+        message = MIMEText(body, subtype, "utf-8")
+        message["to"] = recipient
+        message["subject"] = Header(clean_subject, "utf-8").encode()
+        raw_message = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+
+        @retry(
+            retry=retry_if_exception(_is_retryable_google_error),
+            stop=stop_after_attempt(3),
+            wait=wait_exponential(multiplier=0.5, min=0.5, max=4.0),
+            reraise=True,
+        )
+        def _execute_send() -> dict[str, Any]:
+            service = _build_gmail_service(creds, timeout=timeout)
+            sent = (
+                service.users()
+                .messages()
+                .send(userId="me", body={"raw": raw_message})
+                .execute(num_retries=0)
+            )
+            return dict(sent)
+
+        try:
+            send_result = _execute_send()
+            msg_id = str(send_result.get("id") or "")
+            log_info(
+                "Email sent via Gmail API: %s to %s (ID: %s)",
+                clean_subject,
+                recipient,
+                msg_id,
+            )
+            return EmailDeliveryResult(
+                sent=True,
+                recipient=recipient,
+                mode="real",
+                message_id=msg_id,
+            )
+        except Exception as exc:
+            if strict_live:
+                raise IntegrationError(f"Failed to send email via Gmail API: {exc}") from exc
+            log_warning(
+                "Failed to send email via Gmail API: %s. Falling back to Mock Mode.",
+                exc,
+            )
+
+    mock_file = (
+        Path(mock_log_path)
+        if mock_log_path is not None
+        else (PROJECT_ROOT / "data" / "mock_emails_sent.json")
+    )
+    prefix = "mock_briefing" if subtype == "html" else "mock_email"
+    email_id = f"{prefix}_{uuid.uuid4().hex}"
+
+    record: dict[str, Any] = {
+        "email_id": email_id,
+        "to": recipient,
+        "subject": clean_subject,
+        "sent_at": datetime.now(UTC).isoformat(),
+    }
+    if subtype == "html":
+        record["body_preview"] = f"HTML briefing ({len(body.encode('utf-8'))} bytes)"
+    else:
+        record["body"] = body
+
+    with _MOCK_EMAIL_LOCK:
+        sent_emails: list[dict[str, Any]] = []
+        if mock_file.exists():
+            try:
+                loaded = json.loads(mock_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    sent_emails = loaded
+            except Exception:
+                sent_emails = []
+        sent_emails.append(record)
+        _atomic_write_json(mock_file, sent_emails)
+
+    log_info("Mock email logged to %s: %s to %s", mock_file.name, clean_subject, recipient)
+    return EmailDeliveryResult(
+        sent=True,
+        recipient=recipient,
+        mode="mock",
+        message_id=email_id,
+    )
 
 
 def send_email_via_gmail(
-    to: str, subject: str, body: str, integration_mode: str | None = None
-) -> bool:
+    to: str,
+    subject: str,
+    body: str,
+    integration_mode: str | None = None,
+    *,
+    dry_run: bool = False,
+    mock_log_path: Path | str | None = None,
+    token_store: Any = None,
+) -> EmailDeliveryResult:
     """
-    Send email via real Gmail API or log to local mock file (data/mock_emails_sent.json).
+    Send a plain-text email via Gmail API (or atomic mock log in dev/mock mode).
+    Returns a typed EmailDeliveryResult.
     """
-    creds = get_google_credentials(integration_mode=integration_mode)
-
-    if creds:
-        try:
-            service = build("gmail", "v1", credentials=creds)
-            message = MIMEText(body, "plain", "utf-8")
-            message["to"] = to
-            message["subject"] = Header(subject, "utf-8").encode()
-
-            raw_message = base64.urlsafe_b64encode(message.as_bytes()).decode()
-            send_result = (
-                service.users()
-                .messages()
-                .send(userId="me", body={"raw": raw_message})
-                .execute()
-            )
-            log_info(
-                f"Email sent via Gmail API: {subject} to {to} (ID: {send_result.get('id')})"
-            )
-            return True
-        except Exception as exc:
-            log_warning(
-                f"Failed to send email via Gmail API: {exc}. Falling back to Mock Mode."
-            )
-
-    mock_dir = PROJECT_ROOT / "data"
-    mock_dir.mkdir(exist_ok=True)
-    mock_file = mock_dir / "mock_emails_sent.json"
-
-    sent_emails = []
-    if mock_file.exists():
-        try:
-            with open(mock_file, "r", encoding="utf-8") as f:
-                sent_emails = json.load(f)
-        except Exception:
-            sent_emails = []
-
-    mock_email = {
-        "email_id": (
-            f"mock_email_{int(datetime.now().timestamp())}_"
-            f"{to.replace('@', '_').replace('.', '_')}"
-        ),
-        "to": to,
-        "subject": subject,
-        "body": body,
-        "sent_at": datetime.now().isoformat(),
-    }
-    sent_emails.append(mock_email)
-
-    with open(mock_file, "w", encoding="utf-8") as f:
-        json.dump(sent_emails, f, ensure_ascii=False, indent=2)
-
-    log_info(f"Mock Email logged to data/mock_emails_sent.json: {subject} to {to}")
-    return True
+    return _send_mime_message(
+        to=to,
+        subject=subject,
+        body=body,
+        subtype="plain",
+        integration_mode=integration_mode,
+        dry_run=dry_run,
+        enforce_recipient_policy=False,
+        mock_log_path=mock_log_path,
+        token_store=token_store,
+    )
 
 
 def send_briefing_email(
-    html: str, recipient: str, integration_mode: str | None = None
-) -> bool:
+    html: str,
+    recipient: str,
+    integration_mode: str | None = None,
+    *,
+    subject: str = "DealPilot: Daily Sales Briefing Report",
+    dry_run: bool = False,
+    allowed_domains: list[str] | tuple[str, ...] | None = None,
+    mock_log_path: Path | str | None = None,
+    token_store: Any = None,
+) -> EmailDeliveryResult:
     """
-    Send Daily Briefing HTML report to SDR via Gmail API or local mock log.
+    Send the Daily Sales Briefing HTML report to the SDR via Gmail API (or atomic mock log).
+    Enforces recipient domain allowlisting and emergency kill switch policies.
     """
-    creds = get_google_credentials(integration_mode=integration_mode)
-    subject = "DealPilot: Daily Sales Briefing Report"
-
-    if creds:
-        try:
-            service = build("gmail", "v1", credentials=creds)
-            message = MIMEText(html, "html", "utf-8")
-            message["to"] = recipient
-            message["subject"] = Header(subject, "utf-8").encode()
-
-            raw_message = base64.urlsafe_b64encode(message.as_bytes()).decode()
-            send_result = (
-                service.users()
-                .messages()
-                .send(userId="me", body={"raw": raw_message})
-                .execute()
-            )
-            log_info(
-                f"Daily Briefing Email Sent via Gmail API to {recipient} (ID: {send_result.get('id')})"
-            )
-            return True
-        except Exception as exc:
-            log_warning(
-                f"Failed to send briefing email via Gmail API: {exc}. Falling back to Mock Mode."
-            )
-
-    mock_dir = PROJECT_ROOT / "data"
-    mock_dir.mkdir(exist_ok=True)
-    mock_file = mock_dir / "mock_emails_sent.json"
-
-    sent_emails = []
-    if mock_file.exists():
-        try:
-            with open(mock_file, "r", encoding="utf-8") as f:
-                sent_emails = json.load(f)
-        except Exception:
-            sent_emails = []
-
-    sent_emails.append(
-        {
-            "email_id": f"mock_briefing_{int(datetime.now().timestamp())}",
-            "to": recipient,
-            "subject": subject,
-            "body_preview": f"HTML briefing ({len(html)} bytes)",
-            "sent_at": datetime.now().isoformat(),
-        }
+    return _send_mime_message(
+        to=recipient,
+        subject=subject,
+        body=html,
+        subtype="html",
+        integration_mode=integration_mode,
+        dry_run=dry_run,
+        allowed_domains=allowed_domains,
+        enforce_recipient_policy=True,
+        mock_log_path=mock_log_path,
+        token_store=token_store,
     )
-    with open(mock_file, "w", encoding="utf-8") as f:
-        json.dump(sent_emails, f, ensure_ascii=False, indent=2)
-
-    log_info(f"Mock Daily Briefing recorded for recipient {recipient}")
-    return True
 
 
-def generate_html_briefing(
-    drafts: list, sdr_name: str, style_description: str
-) -> str:
+def generate_html_briefing(drafts: list, sdr_name: str, style_description: str) -> str:
     """
-    Create a styled Daily Sales Briefing report in HTML format (High-Contrast Light Theme).
+    Render the Daily Sales Briefing HTML report using the autoescaped Jinja2 template
+    (`ui/templates/briefing_email.html`).
     """
-    table_rows = ""
-    for idx, item in enumerate(drafts):
-        lead = item.get("lead", {})
-        priority = item.get("priority", idx + 1)
-        score = item.get("score", 0.0)
+    normalized_items: list[dict[str, Any]] = []
+    for idx, raw_item in enumerate(drafts or []):
+        item = _to_plain_dict(raw_item)
+        lead = _to_plain_dict(item.get("lead"))
+        research = _to_plain_dict(item.get("research"))
+        email_draft = _to_plain_dict(item.get("email_draft"))
+        raw_schedule = item.get("calendar_schedule") or []
+        calendar_schedule = [_to_plain_dict(ev) for ev in raw_schedule]
 
-        table_rows += f"""
-        <tr style="border-bottom: 1px solid #e2e8f0;">
-            <td style="padding: 12px; font-weight: bold; color: #7c3aed;">#{_esc(priority)}</td>
-            <td style="padding: 12px; font-weight: bold; color: #0f172a;">{_esc(lead.get('name'))}</td>
-            <td style="padding: 12px; color: #475569;">{_esc(lead.get('company'))}</td>
-            <td style="padding: 12px; color: #2563eb; font-weight: bold;">${float(lead.get('deal_value', 0.0) or 0.0):,.2f}</td>
-            <td style="padding: 12px;"><span style="background: #e0e7ff; color: #4338ca; padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: bold;">{_esc(lead.get('deal_stage'))}</span></td>
-            <td style="padding: 12px; font-weight: bold; color: #059669;">{_esc(score)}</td>
-        </tr>
-        """
+        deal_value_num = _parse_deal_value(lead.get("deal_value"))
+        body_text = str(email_draft.get("body") or "")
 
-    lead_cards = ""
-    for idx, item in enumerate(drafts):
-        lead = item.get("lead", {})
-        priority = item.get("priority", idx + 1)
-        score = item.get("score", 0.0)
-        email_draft = item.get("email_draft", {})
-        research = item.get("research", {})
-        calendar_schedule = item.get("calendar_schedule", [])
-        search_mode = research.get("search_mode", "auto")
-
-        news_list = "".join(
-            [
-                f"<li style='margin-bottom: 6px; color: #1e293b;'>{_esc(n)}</li>"
-                for n in research.get("recent_news", [])
-            ]
+        normalized_items.append(
+            {
+                "priority": item.get("priority", idx + 1),
+                "score": item.get("score", 0.0),
+                "formatted_deal_value": f"${deal_value_num:,.2f}",
+                "lead": {
+                    "name": lead.get("name", ""),
+                    "company": lead.get("company", ""),
+                    "email": lead.get("email", ""),
+                    "deal_value": deal_value_num,
+                    "deal_stage": lead.get("deal_stage", ""),
+                    "last_contact_date": lead.get("last_contact_date", ""),
+                },
+                "research": {
+                    "search_mode": research.get("search_mode", "auto"),
+                    "recent_news": list(research.get("recent_news") or []),
+                    "pain_points": list(research.get("pain_points") or []),
+                    "sources": list(research.get("sources") or []),
+                },
+                "email_draft": {
+                    "subject": email_draft.get("subject", ""),
+                    "opening_hook": email_draft.get("opening_hook", ""),
+                    "personalization_notes": email_draft.get("personalization_notes", ""),
+                    "body": body_text,
+                    "body_lines": body_text.splitlines(),
+                },
+                "calendar_schedule": calendar_schedule,
+            }
         )
-        pain_list = "".join(
-            [
-                f"<li style='margin-bottom: 6px; color: #991b1b;'>{_esc(p)}</li>"
-                for p in research.get("pain_points", [])
-            ]
-        )
-        sources_str = ", ".join(_esc(s) for s in research.get("sources", [])) or "N/A"
 
-        schedule_rows = ""
-        for ev in calendar_schedule:
-            schedule_rows += f"""
-            <tr style="border-bottom: 1px solid #e2e8f0;">
-                <td style="padding: 8px; font-weight: bold; color: #1e293b;">{_esc(ev.get('title'))}</td>
-                <td style="padding: 8px; color: #475569;">{_esc(ev.get('date'))}</td>
-                <td style="padding: 8px; font-size: 12px; color: #059669; font-weight: bold;">{_esc(ev.get('mode'))}</td>
-            </tr>
-            """
+    template = _JINJA_ENV.get_template("briefing_email.html")
+    return template.render(
+        sdr_name=sdr_name,
+        style_description=style_description,
+        items=normalized_items,
+    )
 
-        formatted_body = _esc(email_draft.get("body", "")).replace("\n", "<br>")
 
-        lead_cards += f"""
-        <div style="background: #ffffff; border-radius: 12px; padding: 24px; margin-bottom: 32px; border: 1px solid #e2e8f0; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); text-align: left;">
-            <div style="border-bottom: 2px solid #f1f5f9; padding-bottom: 16px; margin-bottom: 20px; text-align: left;">
-                <div style="font-size: 20px; font-weight: bold; color: #0f172a;">
-                    <span style="background: linear-gradient(135deg, #4f46e5, #7c3aed); color: white; padding: 6px 12px; border-radius: 8px; margin-right: 12px; display: inline-block;">Rank #{_esc(priority)}</span>
-                    {_esc(lead.get('name'))} <span style="font-weight: normal; color: #475569; font-size: 16px;">@ {_esc(lead.get('company'))}</span>
-                </div>
-                <div style="font-weight: bold; color: #059669; font-size: 18px; margin-top: 10px;">Win Probability: {_esc(score)}%</div>
-            </div>
-
-            <div style="margin-bottom: 20px;">
-                <div style="background: #f8fafc; padding: 16px; border-radius: 8px; border: 1px solid #e2e8f0; margin-bottom: 16px; text-align: left;">
-                    <h4 style="margin-top: 0; color: #7c3aed; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px;">Deal &amp; Contact Info</h4>
-                    <p style="margin: 6px 0; color: #1e293b;"><strong>Contact Email:</strong> {_esc(lead.get('email'))}</p>
-                    <p style="margin: 6px 0; color: #1e293b;"><strong>Expected Deal Value:</strong> <span style="color: #2563eb; font-weight: bold;">${float(lead.get('deal_value', 0.0) or 0.0):,.2f}</span></p>
-                    <p style="margin: 6px 0; color: #1e293b;"><strong>Deal Stage:</strong> {_esc(lead.get('deal_stage'))}</p>
-                    <p style="margin: 6px 0; color: #1e293b;"><strong>Last Contacted:</strong> {_esc(lead.get('last_contact_date'))}</p>
-                </div>
-
-                <div style="background: #f8fafc; padding: 16px; border-radius: 8px; border: 1px solid #e2e8f0; text-align: left;">
-                    <h4 style="margin-top: 0; color: #7c3aed; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px;">
-                        Company Research <span style="font-size: 12px; color: #64748b; font-weight: normal;">(source mode: {_esc(search_mode)})</span>
-                    </h4>
-                    <p style="margin: 6px 0; color: #059669; font-weight: bold;">Recent Highlights:</p>
-                    <ul style="margin: 0; padding-left: 20px; color: #1e293b; font-size: 13px;">
-                        {news_list}
-                    </ul>
-                    <p style="margin: 8px 0 6px 0; color: #ef4444; font-weight: bold;">Challenges (Pain Points):</p>
-                    <ul style="margin: 0; padding-left: 20px; color: #991b1b; font-size: 13px;">
-                        {pain_list}
-                    </ul>
-                    <p style="margin: 8px 0 0 0; font-size: 12px; color: #64748b;"><strong>Sources:</strong> {sources_str}</p>
-                </div>
-            </div>
-
-            <div style="background: #f5f3ff; border-left: 4px solid #7c3aed; padding: 12px 16px; border-radius: 4px; margin-bottom: 20px; color: #5b21b6; font-size: 14px; text-align: left;">
-                <strong>Personalization Notes:</strong> {_esc(email_draft.get('personalization_notes'))}
-            </div>
-
-            <div style="background: #ffffff; border-radius: 8px; padding: 20px; border: 1px solid #e2e8f0; margin-bottom: 20px; text-align: left;">
-                <div style="border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 12px;">
-                    <div style="font-weight: bold; color: #7c3aed;">Personalized Sales Email Draft</div>
-                    <div style="font-size: 12px; color: #475569; margin-top: 4px;">Opening Hook: &ldquo;{_esc(email_draft.get('opening_hook'))}&rdquo;</div>
-                </div>
-                <div style="margin-bottom: 12px; color: #0f172a;">
-                    <strong>Subject:</strong> {_esc(email_draft.get('subject'))}
-                </div>
-                <div style="color: #0f172a; font-family: monospace; line-height: 1.6; background: #f8fafc; padding: 16px; border-radius: 6px; border: 1px solid #e2e8f0; white-space: pre-wrap;">
-                    {formatted_body}
-                </div>
-            </div>
-
-            <div style="text-align: left;">
-                <h4 style="margin-top: 0; margin-bottom: 10px; color: #059669;">Follow-up Schedule (Google Calendar MCP)</h4>
-                <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 13px;">
-                    <thead>
-                        <tr style="background: #f1f5f9;">
-                            <th style="padding: 8px; border-bottom: 2px solid #e2e8f0; color: #475569;">Event Title</th>
-                            <th style="padding: 8px; border-bottom: 2px solid #e2e8f0; color: #475569;">Scheduled Date</th>
-                            <th style="padding: 8px; border-bottom: 2px solid #e2e8f0; color: #475569;">System Status</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {schedule_rows}
-                    </tbody>
-                </table>
-            </div>
-        </div>
-        """
-
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DealPilot Daily Briefing Dashboard</title>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #f8fafc; color: #0f172a; margin: 0; padding: 40px 20px; line-height: 1.5;">
-    <div style="max-width: 900px; margin: 0 auto;">
-        <header style="text-align: center; margin-bottom: 40px; background: linear-gradient(135deg, #4f46e5, #7c3aed); padding: 30px; border-radius: 16px; border: 1px solid #e2e8f0; color: white; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-            <h1 style="margin: 0; font-size: 32px; color: #ffffff; font-weight: 700;">DealPilot Daily Sales Briefing Report</h1>
-            <div style="color: #e0e7ff; margin-top: 8px; font-size: 16px;">Daily prioritized leads, live company research, and custom personalized email drafts.</div>
-            <div style="margin-top: 15px; font-size: 14px; color: #ffffff; opacity: 0.95;">
-                <strong>Sales Representative (SDR):</strong> {_esc(sdr_name)} | <strong>Writing Persona Style:</strong> {_esc(style_description)}
-            </div>
-        </header>
-
-        <div style="background-color: #ffffff; border-radius: 12px; padding: 24px; margin-bottom: 40px; border: 1px solid #e2e8f0; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-            <h2 style="margin-top: 0; font-size: 20px; color: #4f46e5; border-bottom: 2px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 16px;">Top Prioritized Deals for Today</h2>
-            <table style="width: 100%; border-collapse: collapse; text-align: left;">
-                <thead>
-                    <tr style="border-bottom: 2px solid #e2e8f0;">
-                        <th style="padding: 12px; color: #475569;">Rank</th>
-                        <th style="padding: 12px; color: #475569;">Contact</th>
-                        <th style="padding: 12px; color: #475569;">Company</th>
-                        <th style="padding: 12px; color: #475569;">Deal Value</th>
-                        <th style="padding: 12px; color: #475569;">Stage</th>
-                        <th style="padding: 12px; color: #475569;">Score</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {table_rows}
-                </tbody>
-            </table>
-        </div>
-
-        <h2 style="color: #0f172a; font-size: 24px; margin-bottom: 20px; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px;">Detailed Analysis &amp; Email Drafts</h2>
-        {lead_cards}
-
-        <footer style="text-align: center; margin-top: 60px; color: #64748b; font-size: 12px; border-top: 1px solid #e2e8f0; padding-top: 20px;">
-            Powered by DealPilot Multi-Agent CRM Orchestration Suite (Google ADK + FastMCP)
-        </footer>
-    </div>
-</body>
-</html>
-"""
+__all__ = [
+    "generate_html_briefing",
+    "send_briefing_email",
+    "send_email_via_gmail",
+]

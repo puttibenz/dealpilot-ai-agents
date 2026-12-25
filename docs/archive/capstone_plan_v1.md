@@ -1,3 +1,6 @@
+> [!WARNING]
+> DEPRECATED — Archived original capstone plan. See docs/ARCHITECTURE.md for current architecture.
+
 # DealPilot — AI Agent Project Plan
 > **สำหรับ:** Kaggle AI Agents: Intensive Vibe Coding Capstone — Track: Agents for Business  
 > **เวอร์ชัน:** 1.0  

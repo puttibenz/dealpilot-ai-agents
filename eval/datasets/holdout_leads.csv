@@ -1,0 +1,13 @@
+id,name,company,email,deal_value,deal_stage,last_contact_date,do_not_contact,notes
+holdout_001,Elena Rostova,Meridian Cloud,elena.rostova@meridiancloud-eval.example,175000,negotiation,2026-12-23,false,Reviewing multi-region revenue operations briefing automation ahead of Q1 rollout.
+holdout_002,Vikram Nair,Apex Robotics,vikram.nair@apexrobotics-eval.example,140000,negotiation,2026-12-22,false,Comparing automated daily account research workflows for industrial robotics field sales.
+holdout_003,Claire Beaumont,HarborGrid Energy,claire.beaumont@harborgrid-eval.example,160000,proposal,2026-12-21,false,Requested structured approval-gated outreach workflow for utility account executives.
+holdout_004,Henrik Lindholm,Kestrel BioLabs,henrik.lindholm@kestrelbiolabs-eval.example,125000,negotiation,2026-12-20,false,Evaluating compliant audit-ready daily sales briefings for enterprise pharma accounts.
+holdout_005,Nadia Al-Mansoor,Quartz Financial,nadia.almansoor@quartzfin-eval.example,240000,negotiation,2026-12-24,true,Prospect opted out of automated sales communications; suppression required.
+holdout_006,Mateo Delgado,Solis Logistics,mateo.delgado@solislogistics-eval.example,98000,proposal,2026-12-19,false,Exploring freight enterprise lead prioritization and automated follow-up cadences.
+holdout_007,Tessa Kowalski,Redline Security,tessa.kowalski@redlinesec-eval.example,132000,proposal,2026-12-22,false,Needs faster enterprise security prospect research without increasing SDR headcount.
+holdout_008,Owen Callahan,Beacon HealthTech,owen.callahan@beaconhealth-eval.example,84000,qualified,2026-12-18,false,Interested in human-reviewed outbound workflows for hospital network procurement teams.
+holdout_009,Mei-Ling Zhou,TerraMesh AI,meiling.zhou@terramesh-eval.example,110000,proposal,2026-12-21,false,Evaluating multi-agent account prep for geospatial platform enterprise accounts.
+holdout_010,Lukas Novak,Vektor Freight,lukas.novak@vektorfreight-eval.example,62000,qualified,2026-12-16,false,Looking to streamline cross-border enterprise carrier onboarding follow-ups.
+holdout_011,Amara Okafor,Prism RetailOps,amara.okafor@prismretail-eval.example,47000,prospecting,2026-12-14,false,Early discovery on automated retail enterprise account research and outreach drafts.
+holdout_012,Julian Morales,NovaPay Systems,julian.morales@novapay-eval.example,152000,negotiation,2026-12-23,false,Finalizing procurement checklist for governed enterprise SDR daily briefing workflows.

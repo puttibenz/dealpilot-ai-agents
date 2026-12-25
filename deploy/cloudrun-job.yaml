@@ -1,0 +1,94 @@
+# Cloud Run Job Manifest — DealPilot DB Migrations (`migrate`) & Batch Runs (`batch`)
+# Deploy via:
+#   gcloud run jobs replace deploy/cloudrun-job.yaml --region=REGION
+# Run Alembic DB migrations before rolling out a new service revision:
+#   gcloud run jobs execute dealpilot-ops-job --region=REGION --wait
+# Run an ad-hoc batch pipeline execution:
+#   gcloud run jobs execute dealpilot-ops-job --region=REGION --args="batch,--sdr-id=sdr_001,--top-n=5" --wait
+#
+# Non-root execution enforced via container image USER appuser (UID 10001).
+
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: dealpilot-ops-job
+  labels:
+    app.kubernetes.io/name: dealpilot-ops-job
+    app.kubernetes.io/part-of: dealpilot-ai-agents
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/cloudsql-instances: PROJECT_ID:REGION:CLOUD_SQL_INSTANCE
+    spec:
+      taskCount: 1
+      template:
+        spec:
+          serviceAccountName: dealpilot-worker@PROJECT_ID.iam.gserviceaccount.com
+          maxRetries: 1
+          timeoutSeconds: 600
+          containers:
+            - name: dealpilot-job
+              image: REGION-docker.pkg.dev/PROJECT_ID/dealpilot/dealpilot@sha256:REPLACE_WITH_IMAGE_DIGEST
+              args: ["migrate"]
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              env:
+                - name: APP_ENV
+                  value: prod
+                - name: LOG_LEVEL
+                  value: INFO
+                - name: LOG_JSON
+                  value: "true"
+                - name: USE_SECRET_MANAGER
+                  value: "true"
+                - name: GOOGLE_CLOUD_PROJECT
+                  value: PROJECT_ID
+                - name: GOOGLE_CLOUD_LOCATION
+                  value: REGION
+                - name: CRM_BACKEND
+                  value: postgres
+                - name: ARTIFACT_BACKEND
+                  value: gcs
+                - name: GCS_BUCKET_NAME
+                  value: dealpilot-artifacts-PROJECT_ID
+                - name: ALLOWED_BRIEFING_DOMAINS
+                  value: example.com
+                - name: SEARCH_MODE
+                  value: live
+                - name: INTEGRATION_MODE
+                  value: live
+                - name: ALLOW_INTERACTIVE_OAUTH
+                  value: "false"
+                - name: ENABLE_PII_MASKING
+                  value: "true"
+                - name: ENABLE_INPUT_SANITIZATION
+                  value: "true"
+                - name: GOOGLE_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: google-api-key
+                      key: latest
+                - name: TAVILY_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: tavily-api-key
+                      key: latest
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: database-url
+                      key: latest
+                - name: TOKEN_ENCRYPTION_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: token-encryption-key
+                      key: latest
+                - name: SESSION_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: session-secret-key
+                      key: latest

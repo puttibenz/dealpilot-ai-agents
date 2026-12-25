@@ -1,0 +1,183 @@
+name: CD
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target deployment environment
+        required: true
+        default: production
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cd-${{ inputs.environment || 'production' }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_REGION: ${{ vars.GCP_REGION || 'asia-southeast1' }}
+  ARTIFACT_REGISTRY_REPO: ${{ vars.ARTIFACT_REGISTRY_REPO || 'dealpilot' }}
+  IMAGE_NAME: dealpilot
+  CLOUDRUN_SERVICE_NAME: ${{ vars.CLOUDRUN_SERVICE_NAME || 'dealpilot-web' }}
+  CLOUDRUN_MIGRATE_JOB: ${{ vars.CLOUDRUN_MIGRATE_JOB || 'dealpilot-ops-job' }}
+  CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
+  GCS_BUCKET_NAME: ${{ vars.GCS_BUCKET_NAME }}
+  IAP_AUDIENCE: ${{ vars.IAP_AUDIENCE }}
+  ALLOWED_BRIEFING_DOMAINS: ${{ vars.ALLOWED_BRIEFING_DOMAINS }}
+  SERVICE_URL_HOST: ${{ vars.SERVICE_URL_HOST }}
+
+jobs:
+  deploy:
+    name: Build, Migrate & Deploy Authenticated Cloud Run Service
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ inputs.environment || 'production' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Validate required deployment configuration
+        run: |
+          set -euo pipefail
+          for var_name in GCP_PROJECT_ID GCP_REGION CLOUD_SQL_INSTANCE ALLOWED_BRIEFING_DOMAINS; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "ERROR: Required repository/environment variable '$var_name' is not set." >&2
+              exit 1
+            fi
+          done
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        id: gcp-auth
+        uses: google-github-actions/auth@71f986410dfbc7added4569d411d040a91dc6935 # v2.1.8
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@6189d56e4096ee891640bb02ac264be376592d6a # v2.1.2
+
+      - name: Configure Docker auth for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push digest-pinned container image
+        id: build-push
+        run: |
+          set -euo pipefail
+          IMAGE_BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REGISTRY_REPO}/${IMAGE_NAME}"
+          IMAGE_TAG="${IMAGE_BASE}:${GITHUB_SHA}"
+          docker build -t "${IMAGE_TAG}" -f docker/Dockerfile .
+          docker push "${IMAGE_TAG}"
+          IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_TAG}")
+          if [[ "${IMAGE_DIGEST}" != *"@sha256:"* ]]; then
+            echo "ERROR: Failed to resolve immutable image digest for ${IMAGE_TAG}" >&2
+            exit 1
+          fi
+          echo "Published digest-pinned image: ${IMAGE_DIGEST}"
+          echo "image_ref=${IMAGE_DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Render and execute Cloud Run DB migration Job (migrate)
+        env:
+          IMAGE_REF: ${{ steps.build-push.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          text = Path("deploy/cloudrun-job.yaml").read_text(encoding="utf-8")
+          replacements = {
+              "REGION-docker.pkg.dev/PROJECT_ID/dealpilot/dealpilot@sha256:REPLACE_WITH_IMAGE_DIGEST": os.environ["IMAGE_REF"],
+              "PROJECT_ID:REGION:CLOUD_SQL_INSTANCE": f"{os.environ['GCP_PROJECT_ID']}:{os.environ['GCP_REGION']}:{os.environ['CLOUD_SQL_INSTANCE']}",
+              "dealpilot-artifacts-PROJECT_ID": os.environ.get("GCS_BUCKET_NAME") or f"dealpilot-artifacts-{os.environ['GCP_PROJECT_ID']}",
+              "PROJECT_ID": os.environ["GCP_PROJECT_ID"],
+              "REGION": os.environ["GCP_REGION"],
+              "value: example.com": f"value: {os.environ['ALLOWED_BRIEFING_DOMAINS']}",
+          }
+          for old, new in replacements.items():
+              text = text.replace(old, new)
+          Path("/tmp/cloudrun-job.rendered.yaml").write_text(text, encoding="utf-8")
+          PY
+
+          gcloud run jobs replace /tmp/cloudrun-job.rendered.yaml \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}"
+
+          gcloud run jobs execute "${CLOUDRUN_MIGRATE_JOB}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --args="migrate" \
+            --wait
+
+      - name: Deploy authenticated Cloud Run Service (no --allow-unauthenticated)
+        env:
+          IMAGE_REF: ${{ steps.build-push.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          text = Path("deploy/cloudrun-service.yaml").read_text(encoding="utf-8")
+          service_host = os.environ.get("SERVICE_URL_HOST") or f"{os.environ['CLOUDRUN_SERVICE_NAME']}.run.app"
+          replacements = {
+              "REGION-docker.pkg.dev/PROJECT_ID/dealpilot/dealpilot@sha256:REPLACE_WITH_IMAGE_DIGEST": os.environ["IMAGE_REF"],
+              "PROJECT_ID:REGION:CLOUD_SQL_INSTANCE": f"{os.environ['GCP_PROJECT_ID']}:{os.environ['GCP_REGION']}:{os.environ['CLOUD_SQL_INSTANCE']}",
+              "dealpilot-artifacts-PROJECT_ID": os.environ.get("GCS_BUCKET_NAME") or f"dealpilot-artifacts-{os.environ['GCP_PROJECT_ID']}",
+              "https://SERVICE_URL/internal/tasks/execute": f"https://{service_host}/internal/tasks/execute",
+              "/projects/PROJECT_NUMBER/global/backendServices/BACKEND_SERVICE_ID": os.environ.get("IAP_AUDIENCE", ""),
+              "PROJECT_ID": os.environ["GCP_PROJECT_ID"],
+              "REGION": os.environ["GCP_REGION"],
+              "value: example.com": f"value: {os.environ['ALLOWED_BRIEFING_DOMAINS']}",
+          }
+          for old, new in replacements.items():
+              text = text.replace(old, new)
+          Path("/tmp/cloudrun-service.rendered.yaml").write_text(text, encoding="utf-8")
+          PY
+
+          gcloud run services replace /tmp/cloudrun-service.rendered.yaml \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}"
+
+          # Verify service does NOT permit unauthenticated public invocation
+          IAM_POLICY=$(gcloud run services get-iam-policy "${CLOUDRUN_SERVICE_NAME}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format=json)
+          if echo "${IAM_POLICY}" | grep -q '"allUsers"'; then
+            echo "ERROR: Cloud Run service must not grant IAM access to allUsers." >&2
+            exit 1
+          fi
+
+      - name: Run authenticated OIDC /health and /ready smoke checks
+        run: |
+          set -euo pipefail
+          SERVICE_URL=$(gcloud run services describe "${CLOUDRUN_SERVICE_NAME}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format='value(status.url)')
+          if [ -z "${SERVICE_URL}" ]; then
+            echo "ERROR: Could not resolve Cloud Run service URL." >&2
+            exit 1
+          fi
+
+          ID_TOKEN=$(gcloud auth print-identity-token --audiences="${SERVICE_URL}")
+
+          echo "Probing ${SERVICE_URL}/health ..."
+          curl -fsS -H "Authorization: Bearer ${ID_TOKEN}" "${SERVICE_URL}/health"
+          echo ""
+
+          echo "Probing ${SERVICE_URL}/ready ..."
+          curl -fsS -H "Authorization: Bearer ${ID_TOKEN}" "${SERVICE_URL}/ready"
+          echo ""

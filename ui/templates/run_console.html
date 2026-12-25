@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+
+{% block title %}Run {{ run.run_id[:12] }} — DealPilot AI Console{% endblock %}
+
+{% block extra_styles %}
+.console-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-default);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 18px;
+    font-size: 13px;
+}
+.terminal-output {
+    background-color: #020617;
+    border: 1px solid var(--border-default);
+    border-radius: 10px;
+    min-height: 360px;
+    max-height: 560px;
+    overflow-y: auto;
+    padding: 16px 18px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    color: #e2e8f0;
+}
+.log-line {
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin-bottom: 4px;
+}
+.log-INFO { color: #34d399; }
+.log-WARNING { color: #fbbf24; }
+.log-ERROR { color: #f87171; }
+.log-DEBUG { color: #94a3b8; }
+.console-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 18px;
+}
+.hidden { display: none !important; }
+{% endblock %}
+
+{% block content %}
+<section
+    class="card"
+    id="run-console-root"
+    data-run-id="{{ run.run_id }}"
+    data-initial-status="{{ run.status }}"
+    data-sdr-id="{{ run.sdr_id }}"
+>
+    <div class="card-header">
+        <div>
+            <h1 class="card-title">Pipeline Execution Console</h1>
+            <div class="muted mono" style="font-size: 12px; margin-top: 3px;">run_id: {{ run.run_id }}</div>
+        </div>
+        <span
+            id="run-status-badge"
+            class="badge {% if run.status == 'completed' %}badge-success{% elif run.status == 'pending_approval' %}badge-warn{% elif run.status == 'failed' %}badge-danger{% elif run.status == 'cancelled' %}badge-neutral{% else %}badge-info{% endif %}"
+        >
+            {{ run.status }}
+        </span>
+    </div>
+
+    <div class="console-meta">
+        <div>
+            <div class="muted">SDR Persona</div>
+            <div class="mono"><strong>{{ run.sdr_id }}</strong></div>
+        </div>
+        <div>
+            <div class="muted">Search Mode</div>
+            <div><strong>{{ run_params.get('search_mode', 'auto') }}</strong></div>
+        </div>
+        <div>
+            <div class="muted">Top N Leads</div>
+            <div><strong>{{ run_params.get('top_n', 5) }}</strong></div>
+        </div>
+        <div>
+            <div class="muted">Dry Run</div>
+            <div><strong>{{ 'Yes' if run_params.get('dry_run') else 'No' }}</strong></div>
+        </div>
+        <div>
+            <div class="muted">Stream Status</div>
+            <div id="stream-state-text"><strong>Connecting...</strong></div>
+        </div>
+    </div>
+
+    <div id="run-error-banner" class="alert alert-error {% if run.error_message %}visible{% endif %}" role="alert" style="margin-bottom: 14px;">
+        {% if run.error_message %}{{ run.error_message }}{% endif %}
+    </div>
+
+    <div id="log-terminal" class="terminal-output" role="log" aria-live="polite"></div>
+
+    <div class="console-actions">
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <a href="/?sdr_id={{ run.sdr_id }}" class="btn btn-secondary">Back to Dashboard</a>
+            <button
+                type="button"
+                id="btn-cancel-run"
+                class="btn btn-danger {% if run.status not in ['queued', 'running'] %}hidden{% endif %}"
+            >
+                Cancel Run
+            </button>
+        </div>
+
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <a
+                id="btn-view-briefing"
+                href="/runs/{{ run.run_id }}/briefing"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-secondary {% if not has_briefing %}hidden{% endif %}"
+            >
+                Open Briefing HTML
+            </a>
+            <a
+                id="btn-review-approvals"
+                href="/approvals?sdr_id={{ run.sdr_id }}&amp;run_id={{ run.run_id }}"
+                class="btn btn-primary {% if run.status != 'pending_approval' and run_pending_approvals_count == 0 %}hidden{% endif %}"
+            >
+                Review Pending Approvals
+            </a>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    (function () {
+        const root = document.getElementById('run-console-root');
+        const runId = root.getAttribute('data-run-id');
+        const terminal = document.getElementById('log-terminal');
+        const statusBadge = document.getElementById('run-status-badge');
+        const streamStateText = document.getElementById('stream-state-text');
+        const errorBanner = document.getElementById('run-error-banner');
+        const btnCancel = document.getElementById('btn-cancel-run');
+        const btnBriefing = document.getElementById('btn-view-briefing');
+        const btnApprovals = document.getElementById('btn-review-approvals');
+
+        const TERMINAL_STATES = new Set(['completed', 'pending_approval', 'failed', 'cancelled']);
+        let streamClosed = false;
+
+        function appendLogLine(level, message, timestamp) {
+            const lineEl = document.createElement('div');
+            const safeLevel = ['INFO', 'WARNING', 'ERROR', 'DEBUG'].includes(level) ? level : 'INFO';
+            lineEl.className = 'log-line log-' + safeLevel;
+            const prefix = timestamp ? ('[' + timestamp + '] ') : '';
+            lineEl.textContent = prefix + '[' + safeLevel + '] ' + message;
+            terminal.appendChild(lineEl);
+            terminal.scrollTop = terminal.scrollHeight;
+        }
+
+        function setStreamState(label) {
+            streamStateText.textContent = label;
+        }
+
+        function applyStatus(statusValue, hasBriefing, errorMessage) {
+            const normalized = typeof statusValue === 'string' && statusValue ? statusValue : 'unknown';
+            statusBadge.textContent = normalized;
+
+            if (normalized === 'completed') {
+                statusBadge.className = 'badge badge-success';
+                setStreamState('Completed');
+            } else if (normalized === 'pending_approval') {
+                statusBadge.className = 'badge badge-warn';
+                setStreamState('Awaiting Human Approval');
+                btnApprovals.classList.remove('hidden');
+            } else if (normalized === 'failed') {
+                statusBadge.className = 'badge badge-danger';
+                setStreamState('Failed');
+            } else if (normalized === 'cancelled') {
+                statusBadge.className = 'badge badge-neutral';
+                setStreamState('Cancelled');
+            } else if (normalized === 'queued' || normalized === 'running') {
+                statusBadge.className = 'badge badge-info';
+                setStreamState('Live SSE Stream');
+            } else {
+                statusBadge.className = 'badge badge-danger';
+                setStreamState('Unknown State (not treated as success)');
+            }
+
+            if (hasBriefing) {
+                btnBriefing.classList.remove('hidden');
+            }
+
+            if (errorMessage) {
+                errorBanner.classList.add('visible');
+                errorBanner.textContent = String(errorMessage);
+            }
+
+            if (TERMINAL_STATES.has(normalized)) {
+                btnCancel.classList.add('hidden');
+            }
+        }
+
+        const sseUrl = '/api/v1/jobs/' + encodeURIComponent(runId) + '/events';
+        const eventSource = new EventSource(sseUrl);
+
+        eventSource.onopen = function () {
+            if (!streamClosed) {
+                setStreamState('Live SSE Stream');
+            }
+        };
+
+        eventSource.onmessage = function (event) {
+            try {
+                const payload = JSON.parse(event.data);
+                appendLogLine(
+                    String(payload.level || 'INFO'),
+                    String(payload.message || ''),
+                    payload.created_at ? String(payload.created_at) : ''
+                );
+            } catch (err) {
+                appendLogLine('INFO', String(event.data || ''), '');
+            }
+        };
+
+        eventSource.addEventListener('status', function (event) {
+            try {
+                const payload = JSON.parse(event.data);
+                applyStatus(payload.status, Boolean(payload.has_briefing), payload.error_message || null);
+                if (payload.terminal === true) {
+                    streamClosed = true;
+                    eventSource.close();
+                }
+            } catch (err) {
+                applyStatus('unknown', false, 'Malformed status event received.');
+                streamClosed = true;
+                eventSource.close();
+            }
+        });
+
+        eventSource.onerror = function () {
+            if (!streamClosed) {
+                setStreamState('Connection interrupted — awaiting reconnect...');
+            }
+        };
+
+        if (btnCancel) {
+            btnCancel.addEventListener('click', async function () {
+                btnCancel.disabled = true;
+                try {
+                    const response = await fetch('/api/v1/jobs/' + encodeURIComponent(runId) + '/cancel', {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRF-Token': getCsrfToken()
+                        }
+                    });
+                    const data = await response.json().catch(function () { return {}; });
+                    if (!response.ok) {
+                        errorBanner.classList.add('visible');
+                        errorBanner.textContent = data.detail || ('Cancel failed with HTTP ' + response.status);
+                        btnCancel.disabled = false;
+                        return;
+                    }
+                    applyStatus(data.status || 'cancelled', false, null);
+                    appendLogLine('WARNING', 'Run cancellation confirmed.', '');
+                    streamClosed = true;
+                    eventSource.close();
+                } catch (err) {
+                    errorBanner.classList.add('visible');
+                    errorBanner.textContent = 'Network error while cancelling run.';
+                    btnCancel.disabled = false;
+                }
+            });
+        }
+    })();
+</script>
+{% endblock %}

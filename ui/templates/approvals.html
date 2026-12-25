@@ -1,0 +1,398 @@
+{% extends "base.html" %}
+
+{% block title %}Outbound Approvals — DealPilot AI Portal{% endblock %}
+
+{% block extra_styles %}
+.filter-tabs {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.approval-card {
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-default);
+    border-radius: 12px;
+    padding: 18px;
+    margin-bottom: 16px;
+}
+.approval-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+.approval-meta {
+    font-size: 13px;
+    color: var(--text-muted);
+    margin-top: 4px;
+}
+.note-box {
+    background-color: rgba(99, 102, 241, 0.12);
+    border-left: 3px solid var(--accent-primary);
+    padding: 10px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-bottom: 12px;
+}
+.event-list {
+    margin: 8px 0 14px;
+    padding-left: 20px;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+.approval-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 14px;
+}
+.reject-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+{% endblock %}
+
+{% block content %}
+<section class="card">
+    <div class="card-header">
+        <div>
+            <h1 class="card-title">Human-in-the-Loop Outbound Approvals</h1>
+            <div class="muted" style="font-size: 13px; margin-top: 2px;">
+                Review, edit, approve, or reject prospect emails and follow-up calendar schedules for <span class="mono">{{ target_sdr_id }}</span>.
+            </div>
+        </div>
+        <div class="filter-tabs">
+            <a href="/approvals?sdr_id={{ target_sdr_id }}&amp;status=all" class="btn btn-sm {% if status_filter == 'all' %}btn-primary{% else %}btn-secondary{% endif %}">All</a>
+            <a href="/approvals?sdr_id={{ target_sdr_id }}&amp;status=pending_approval" class="btn btn-sm {% if status_filter == 'pending_approval' %}btn-primary{% else %}btn-secondary{% endif %}">Pending ({{ pending_approvals_count }})</a>
+            <a href="/approvals?sdr_id={{ target_sdr_id }}&amp;status=executed" class="btn btn-sm {% if status_filter == 'executed' %}btn-primary{% else %}btn-secondary{% endif %}">Executed</a>
+            <a href="/approvals?sdr_id={{ target_sdr_id }}&amp;status=rejected" class="btn btn-sm {% if status_filter == 'rejected' %}btn-primary{% else %}btn-secondary{% endif %}">Rejected</a>
+            <a href="/approvals?sdr_id={{ target_sdr_id }}&amp;status=failed" class="btn btn-sm {% if status_filter == 'failed' %}btn-primary{% else %}btn-secondary{% endif %}">Failed</a>
+        </div>
+    </div>
+
+    {% if pending_items %}
+        {% for item in pending_items %}
+        <article class="approval-card" data-approval-id="{{ item.id }}" data-action-type="{{ item.action_type }}">
+            <div class="approval-header">
+                <div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <span class="badge {% if item.action_type == action_types.email %}badge-info{% else %}badge-neutral{% endif %}">
+                            {% if item.action_type == action_types.email %}Prospect Email{% else %}Calendar Schedule{% endif %}
+                        </span>
+                        <strong>{{ item.lead_name }}</strong>
+                        <span class="muted">@ {{ item.company }}</span>
+                    </div>
+                    <div class="approval-meta">
+                        Run <a class="mono" href="/runs/{{ item.run_id }}">{{ item.run_id[:12] }}</a>
+                        &middot; Lead <span class="mono">{{ item.lead_id }}</span>
+                        {% if item.to %}&middot; To: <span class="mono">{{ item.to }}</span>{% endif %}
+                    </div>
+                </div>
+                <span class="badge badge-warn approval-status-badge">{{ item.status }}</span>
+            </div>
+
+            {% if item.action_type == action_types.email %}
+                {% if item.opening_hook or item.personalization_notes %}
+                <div class="note-box">
+                    {% if item.opening_hook %}<div><strong>Opening Hook:</strong> {{ item.opening_hook }}</div>{% endif %}
+                    {% if item.personalization_notes %}<div style="margin-top: 4px;"><strong>Personalization Notes:</strong> {{ item.personalization_notes }}</div>{% endif %}
+                </div>
+                {% endif %}
+
+                <div style="margin-bottom: 12px;">
+                    <label class="field-label" for="subject-{{ item.id }}">Email Subject (editable)</label>
+                    <input
+                        type="text"
+                        id="subject-{{ item.id }}"
+                        class="approval-subject"
+                        value="{{ item.subject }}"
+                        maxlength="200"
+                    >
+                </div>
+
+                <div>
+                    <label class="field-label" for="body-{{ item.id }}">Email Body (editable)</label>
+                    <textarea
+                        id="body-{{ item.id }}"
+                        class="approval-body"
+                        rows="7"
+                    >{{ item.body }}</textarea>
+                </div>
+            {% else %}
+                <div style="margin-bottom: 12px;">
+                    <label class="field-label" for="subject-{{ item.id }}">Follow-up Cadence Subject (editable)</label>
+                    <input
+                        type="text"
+                        id="subject-{{ item.id }}"
+                        class="approval-subject"
+                        value="{{ item.subject }}"
+                        maxlength="200"
+                    >
+                </div>
+                {% if item.proposed_events %}
+                <div class="muted" style="font-size: 12px; font-weight: 600; text-transform: uppercase;">Proposed Follow-up Events ({{ item.sdr_timezone }})</div>
+                <ul class="event-list">
+                    {% for ev in item.proposed_events %}
+                    <li><span class="mono">{{ ev.date }}</span> &mdash; {{ ev.title }}</li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+            {% endif %}
+
+            <div class="approval-actions">
+                <button
+                    type="button"
+                    class="btn btn-success btn-approve"
+                    {% if emergency_kill_switch %}disabled{% endif %}
+                >
+                    Approve &amp; Execute
+                </button>
+
+                <div class="reject-group">
+                    <input
+                        type="text"
+                        class="reject-reason"
+                        placeholder="Optional rejection reason"
+                        maxlength="500"
+                        style="width: 240px;"
+                    >
+                    <button type="button" class="btn btn-danger btn-reject">Reject</button>
+                </div>
+            </div>
+
+            <div class="alert approval-feedback" role="status"></div>
+        </article>
+        {% endfor %}
+    {% else %}
+        <p class="muted" style="margin: 0; font-size: 14px;">No pending approvals awaiting review.</p>
+    {% endif %}
+</section>
+
+<section class="card">
+    <div class="card-header">
+        <h2 class="card-title">Recent Approval History</h2>
+        <span class="muted" style="font-size: 13px;">Audited outbound executions, rejections, and failures</span>
+    </div>
+
+    {% if history_items %}
+    <div style="overflow-x: auto;">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Lead &amp; Company</th>
+                    <th>Action</th>
+                    <th>Status</th>
+                    <th>Reviewed By</th>
+                    <th>Run</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in history_items %}
+                <tr>
+                    <td><strong>{{ item.lead_name }}</strong> <span class="muted">@ {{ item.company }}</span></td>
+                    <td>{{ item.action_type }}</td>
+                    <td>
+                        <span class="badge {% if item.status == 'executed' %}badge-success{% elif item.status == 'rejected' %}badge-neutral{% elif item.status == 'failed' %}badge-danger{% else %}badge-info{% endif %}">
+                            {{ item.status }}
+                        </span>
+                    </td>
+                    <td>{{ item.reviewed_by or '—' }}</td>
+                    <td class="mono"><a href="/runs/{{ item.run_id }}">{{ item.run_id[:12] }}</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted" style="margin: 0; font-size: 14px;">No historical approval decisions yet.</p>
+    {% endif %}
+</section>
+
+<section class="card">
+    <div class="card-header">
+        <h2 class="card-title">Add Opt-Out / Suppression Entry</h2>
+        <span class="muted" style="font-size: 13px;">Immediately blocks future outreach to this address</span>
+    </div>
+
+    <form id="suppression-form" style="display: flex; gap: 12px; flex-wrap: wrap; align-items: end;">
+        <div style="flex: 1 1 240px;">
+            <label class="field-label" for="suppress-email">Email Address</label>
+            <input type="email" id="suppress-email" name="email" placeholder="optout@company.com" required>
+        </div>
+        <div style="flex: 1 1 240px;">
+            <label class="field-label" for="suppress-reason">Reason</label>
+            <input type="text" id="suppress-reason" name="reason" value="Requested opt-out" maxlength="500">
+        </div>
+        <div>
+            <button type="submit" class="btn btn-secondary" id="btn-suppress">Add to Suppression List</button>
+        </div>
+    </form>
+    <div id="suppression-feedback" class="alert" role="status"></div>
+</section>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    (function () {
+        function setFeedback(el, kind, message) {
+            el.className = 'alert visible alert-' + kind;
+            el.textContent = message;
+        }
+
+        function decrementPendingBadge() {
+            const navBadge = document.getElementById('nav-pending-badge');
+            if (!navBadge) {
+                return;
+            }
+            const current = parseInt(navBadge.textContent || '0', 10);
+            if (!Number.isNaN(current) && current > 0) {
+                navBadge.textContent = String(current - 1);
+            }
+        }
+
+        document.querySelectorAll('.approval-card').forEach(function (card) {
+            const approvalId = card.getAttribute('data-approval-id');
+            const approveBtn = card.querySelector('.btn-approve');
+            const rejectBtn = card.querySelector('.btn-reject');
+            const statusBadge = card.querySelector('.approval-status-badge');
+            const feedback = card.querySelector('.approval-feedback');
+            const subjectInput = card.querySelector('.approval-subject');
+            const bodyInput = card.querySelector('.approval-body');
+            const reasonInput = card.querySelector('.reject-reason');
+
+            if (approveBtn) {
+                approveBtn.addEventListener('click', async function () {
+                    approveBtn.disabled = true;
+                    rejectBtn.disabled = true;
+                    setFeedback(feedback, 'info', 'Executing approved outbound action...');
+
+                    const payload = {};
+                    if (subjectInput && subjectInput.value.trim()) {
+                        payload.edited_subject = subjectInput.value.trim();
+                    }
+                    if (bodyInput && bodyInput.value.trim()) {
+                        payload.edited_body = bodyInput.value.trim();
+                    }
+
+                    try {
+                        const response = await fetch(
+                            '/api/v1/approvals/' + encodeURIComponent(approvalId) + '/approve',
+                            {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    'X-CSRF-Token': getCsrfToken()
+                                },
+                                body: JSON.stringify(payload)
+                            }
+                        );
+                        const data = await response.json().catch(function () { return {}; });
+                        if (!response.ok) {
+                            setFeedback(feedback, 'error', data.detail || ('Approval failed with HTTP ' + response.status));
+                            approveBtn.disabled = false;
+                            rejectBtn.disabled = false;
+                            return;
+                        }
+                        statusBadge.textContent = data.status || 'executed';
+                        statusBadge.className = 'badge badge-success approval-status-badge';
+                        setFeedback(feedback, 'success', 'Approved and executed successfully.');
+                        decrementPendingBadge();
+                    } catch (err) {
+                        setFeedback(feedback, 'error', 'Network error while executing approval.');
+                        approveBtn.disabled = false;
+                        rejectBtn.disabled = false;
+                    }
+                });
+            }
+
+            if (rejectBtn) {
+                rejectBtn.addEventListener('click', async function () {
+                    approveBtn.disabled = true;
+                    rejectBtn.disabled = true;
+                    setFeedback(feedback, 'info', 'Recording rejection...');
+
+                    const payload = {
+                        reason: reasonInput ? reasonInput.value.trim() : ''
+                    };
+
+                    try {
+                        const response = await fetch(
+                            '/api/v1/approvals/' + encodeURIComponent(approvalId) + '/reject',
+                            {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    'X-CSRF-Token': getCsrfToken()
+                                },
+                                body: JSON.stringify(payload)
+                            }
+                        );
+                        const data = await response.json().catch(function () { return {}; });
+                        if (!response.ok) {
+                            setFeedback(feedback, 'error', data.detail || ('Rejection failed with HTTP ' + response.status));
+                            approveBtn.disabled = false;
+                            rejectBtn.disabled = false;
+                            return;
+                        }
+                        statusBadge.textContent = data.status || 'rejected';
+                        statusBadge.className = 'badge badge-neutral approval-status-badge';
+                        setFeedback(feedback, 'success', 'Outbound action rejected.');
+                        decrementPendingBadge();
+                    } catch (err) {
+                        setFeedback(feedback, 'error', 'Network error while rejecting approval.');
+                        approveBtn.disabled = false;
+                        rejectBtn.disabled = false;
+                    }
+                });
+            }
+        });
+
+        const suppForm = document.getElementById('suppression-form');
+        const suppBtn = document.getElementById('btn-suppress');
+        const suppFeedback = document.getElementById('suppression-feedback');
+
+        if (suppForm) {
+            suppForm.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                suppBtn.disabled = true;
+                setFeedback(suppFeedback, 'info', 'Saving suppression entry...');
+
+                const emailInput = document.getElementById('suppress-email');
+                const reasonInput = document.getElementById('suppress-reason');
+                try {
+                    const response = await fetch('/api/v1/suppression', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-Token': getCsrfToken()
+                        },
+                        body: JSON.stringify({
+                            email: emailInput.value.trim(),
+                            reason: reasonInput.value.trim() || 'manual_opt_out',
+                            source: 'web_ui'
+                        })
+                    });
+                    const data = await response.json().catch(function () { return {}; });
+                    if (!response.ok) {
+                        setFeedback(suppFeedback, 'error', data.detail || ('Failed with HTTP ' + response.status));
+                    } else {
+                        setFeedback(suppFeedback, 'success', 'Added ' + data.email + ' to global suppression list.');
+                        emailInput.value = '';
+                    }
+                } catch (err) {
+                    setFeedback(suppFeedback, 'error', 'Network error while saving suppression entry.');
+                } finally {
+                    suppBtn.disabled = false;
+                }
+            });
+        }
+    })();
+</script>
+{% endblock %}

@@ -1,0 +1,142 @@
+# Cloud Run Service Manifest — DealPilot AI Web Portal & Internal Task Webhook
+# Deploy via: gcloud run services replace deploy/cloudrun-service.yaml --region=REGION
+#
+# Replace placeholders before deploying:
+#   PROJECT_ID, REGION, CLOUD_SQL_INSTANCE, IMAGE_URI (digest-pinned!),
+#   GCS_BUCKET_NAME, SERVICE_URL, IAP_AUDIENCE, ALLOWED_BRIEFING_DOMAINS
+#
+# Security guarantees:
+#   - Authenticated traffic only (IAP / IAM; never grant roles/run.invoker to allUsers)
+#   - Non-root execution enforced via image USER appuser (UID 10001) & read-only /app source
+#   - All credentials sourced from Google Cloud Secret Manager via secretKeyRef
+
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: dealpilot-web
+  labels:
+    app.kubernetes.io/name: dealpilot-web
+    app.kubernetes.io/part-of: dealpilot-ai-agents
+  annotations:
+    # Restrict direct public access; front with External HTTPS Load Balancer + Cloud IAP
+    run.googleapis.com/ingress: internal-and-cloud-load-balancing
+    run.googleapis.com/invoker-iam-disabled: "false"
+    run.googleapis.com/launch-stage: BETA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "10"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/cloudsql-instances: PROJECT_ID:REGION:CLOUD_SQL_INSTANCE
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      serviceAccountName: dealpilot-web@PROJECT_ID.iam.gserviceaccount.com
+      containerConcurrency: 40
+      timeoutSeconds: 300
+      containers:
+        - name: dealpilot-web
+          image: REGION-docker.pkg.dev/PROJECT_ID/dealpilot/dealpilot@sha256:REPLACE_WITH_IMAGE_DIGEST
+          args: ["web"]
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          env:
+            - name: APP_ENV
+              value: prod
+            - name: LOG_LEVEL
+              value: INFO
+            - name: LOG_JSON
+              value: "true"
+            - name: USE_SECRET_MANAGER
+              value: "true"
+            - name: GOOGLE_CLOUD_PROJECT
+              value: PROJECT_ID
+            - name: GOOGLE_CLOUD_LOCATION
+              value: REGION
+            - name: CRM_BACKEND
+              value: postgres
+            - name: ARTIFACT_BACKEND
+              value: gcs
+            - name: GCS_BUCKET_NAME
+              value: dealpilot-artifacts-PROJECT_ID
+            - name: QUEUE_BACKEND
+              value: cloud_tasks
+            - name: CLOUD_TASKS_QUEUE_PATH
+              value: projects/PROJECT_ID/locations/REGION/queues/dealpilot-runs
+            - name: CLOUD_TASKS_TARGET_URL
+              value: https://SERVICE_URL/internal/tasks/execute
+            - name: CLOUD_TASKS_SERVICE_ACCOUNT
+              value: dealpilot-scheduler@PROJECT_ID.iam.gserviceaccount.com
+            - name: IAP_AUDIENCE
+              value: /projects/PROJECT_NUMBER/global/backendServices/BACKEND_SERVICE_ID
+            - name: ALLOWED_BRIEFING_DOMAINS
+              value: example.com
+            - name: SEARCH_MODE
+              value: live
+            - name: INTEGRATION_MODE
+              value: live
+            - name: ALLOW_INTERACTIVE_OAUTH
+              value: "false"
+            - name: ENABLE_PII_MASKING
+              value: "true"
+            - name: ENABLE_INPUT_SANITIZATION
+              value: "true"
+            - name: EMERGENCY_KILL_SWITCH
+              value: "false"
+            - name: GOOGLE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: google-api-key
+                  key: latest
+            - name: TAVILY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: tavily-api-key
+                  key: latest
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: database-url
+                  key: latest
+            - name: TOKEN_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: token-encryption-key
+                  key: latest
+            - name: SESSION_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: session-secret-key
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+  traffic:
+    - percent: 100
+      latestRevision: true
