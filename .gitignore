@@ -34,7 +34,11 @@ htmlcov/
 
 # Local SQLite databases
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 
 # IDE
 .vscode/

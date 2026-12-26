@@ -43,6 +43,27 @@
     border-radius: 12px;
     color: var(--text-muted);
 }
+.oauth-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 14px;
+}
+.oauth-item {
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-default);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.oauth-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
 {% endblock %}
 
 {% block content %}
@@ -68,6 +89,95 @@
         <div class="stat-label">Runtime Modes</div>
         <div class="stat-value" style="font-size: 18px;">{{ search_mode }} / {{ integration_mode }}</div>
         <div class="muted" style="font-size: 12px;">Search / Google APIs</div>
+    </div>
+</section>
+
+<section class="card">
+    <div class="card-header">
+        <div>
+            <h2 class="card-title">Google Workspace OAuth (Gmail &amp; Calendar)</h2>
+            <div class="muted" style="font-size: 13px; margin-top: 2px;">
+                Least-privilege split scopes stored encrypted per SDR (<span class="mono">{{ target_sdr_id }}</span>) &middot;
+                Callback URI: <span class="mono">{{ oauth_redirect_uri }}</span>
+            </div>
+        </div>
+        {% if google_client_secret_configured %}
+        <span class="badge badge-success">Client Secret Ready</span>
+        {% else %}
+        <span class="badge badge-warn">Missing {{ gmail_credentials_path }}</span>
+        {% endif %}
+    </div>
+
+    {% if oauth_notice %}
+    <div class="alert visible alert-{{ oauth_notice.kind }}" role="status" style="margin-bottom: 14px;">
+        {{ oauth_notice.message }}
+    </div>
+    {% endif %}
+
+    <div class="oauth-grid">
+        <div class="oauth-item">
+            <div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <strong>Gmail</strong>
+                    {% if oauth_status and oauth_status.google_gmail.connected %}
+                    <span class="badge badge-success">Connected</span>
+                    {% else %}
+                    <span class="badge badge-neutral">Mock / Not Connected</span>
+                    {% endif %}
+                </div>
+                <div class="muted mono" style="font-size: 12px; margin-top: 4px;">scope: gmail.send</div>
+            </div>
+            <div class="oauth-actions">
+                <form method="post" action="/oauth/google/connect" style="margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="sdr_id" value="{{ target_sdr_id }}">
+                    <input type="hidden" name="provider" value="google_gmail">
+                    <button type="submit" class="btn btn-primary btn-sm" {% if not google_client_secret_configured %}disabled{% endif %}>
+                        {% if oauth_status and oauth_status.google_gmail.connected %}Reconnect{% else %}Connect Gmail{% endif %}
+                    </button>
+                </form>
+                {% if oauth_status and oauth_status.google_gmail.connected %}
+                <form method="post" action="/oauth/google/disconnect" style="margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="sdr_id" value="{{ target_sdr_id }}">
+                    <input type="hidden" name="provider" value="google_gmail">
+                    <button type="submit" class="btn btn-secondary btn-sm">Disconnect</button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="oauth-item">
+            <div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <strong>Google Calendar</strong>
+                    {% if oauth_status and oauth_status.google_calendar.connected %}
+                    <span class="badge badge-success">Connected</span>
+                    {% else %}
+                    <span class="badge badge-neutral">Mock / Not Connected</span>
+                    {% endif %}
+                </div>
+                <div class="muted mono" style="font-size: 12px; margin-top: 4px;">scope: calendar.events</div>
+            </div>
+            <div class="oauth-actions">
+                <form method="post" action="/oauth/google/connect" style="margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="sdr_id" value="{{ target_sdr_id }}">
+                    <input type="hidden" name="provider" value="google_calendar">
+                    <button type="submit" class="btn btn-primary btn-sm" {% if not google_client_secret_configured %}disabled{% endif %}>
+                        {% if oauth_status and oauth_status.google_calendar.connected %}Reconnect{% else %}Connect Calendar{% endif %}
+                    </button>
+                </form>
+                {% if oauth_status and oauth_status.google_calendar.connected %}
+                <form method="post" action="/oauth/google/disconnect" style="margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="sdr_id" value="{{ target_sdr_id }}">
+                    <input type="hidden" name="provider" value="google_calendar">
+                    <button type="submit" class="btn btn-secondary btn-sm">Disconnect</button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
     </div>
 </section>
 
@@ -109,6 +219,11 @@
             <div>
                 <label class="field-label" for="job-top-n">Top N Leads (1&ndash;50)</label>
                 <input type="number" id="job-top-n" name="top_n" min="1" max="50" value="{{ default_top_n }}" required>
+            </div>
+
+            <div>
+                <label class="field-label" for="job-recipient-email">Briefing Recipient</label>
+                <input type="email" id="job-recipient-email" name="recipient_email" value="{{ default_recipient_email }}" required>
             </div>
 
             <div>
@@ -260,6 +375,7 @@
                     sdr_id: document.getElementById('job-sdr-id').value,
                     search_mode: document.getElementById('job-search-mode').value,
                     top_n: parseInt(document.getElementById('job-top-n').value, 10),
+                    recipient_email: document.getElementById('job-recipient-email').value.trim(),
                     dry_run: document.getElementById('job-dry-run').checked,
                     auto_send_briefing: document.getElementById('job-auto-send').checked
                 };

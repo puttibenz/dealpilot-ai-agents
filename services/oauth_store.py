@@ -8,14 +8,16 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import secrets
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from config import get_settings
+from config import PROJECT_ROOT, get_settings
 from db.models import OAuthTokenRecord, utcnow
 from security.paths import validate_identifier
 from utils.logging import log_warning
@@ -84,13 +86,40 @@ class _ScopedOAuthTokenAdapter:
         self.save(token_json)
 
 
+def generate_pkce_code_verifier() -> str:
+    """Generate an RFC 7636 PKCE code_verifier (86 URL-safe characters)."""
+    return secrets.token_urlsafe(64)
+
+
+def load_google_client_config(credentials_path: str | Path) -> dict[str, Any]:
+    """Load and validate a Google OAuth 2.0 client_secret.json file."""
+    raw = str(credentials_path or "").strip()
+    if not raw:
+        raise FileNotFoundError("GMAIL_CREDENTIALS_PATH is not configured.")
+    path = Path(raw)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    if not path.is_file():
+        raise FileNotFoundError(f"Google OAuth client secret not found at '{path}'.")
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict) or not any(
+        isinstance(parsed.get(section), dict) for section in ("web", "installed")
+    ):
+        raise ValueError(
+            "Invalid Google OAuth client secret JSON: expected a top-level 'web' or 'installed' object."
+        )
+    return parsed
+
+
 def build_google_auth_url(
     client_config: dict[str, Any],
     scopes: list[str],
     redirect_uri: str,
     state: str,
+    *,
+    code_verifier: str | None = None,
 ) -> str:
-    """Construct a Google OAuth 2.0 Web Authorization Code consent URL."""
+    """Construct a Google OAuth 2.0 Web Authorization Code (+ optional PKCE) consent URL."""
     if not state or not state.strip():
         raise ValueError("OAuth state parameter must not be empty.")
     if not redirect_uri or not redirect_uri.strip():
@@ -98,14 +127,18 @@ def build_google_auth_url(
 
     from google_auth_oauthlib.flow import Flow
 
-    flow = Flow.from_client_config(
-        client_config,
-        scopes=list(scopes),
-        redirect_uri=redirect_uri,
-    )
+    flow_kwargs: dict[str, Any] = {
+        "scopes": list(scopes),
+        "redirect_uri": redirect_uri,
+        "autogenerate_code_verifier": False,
+    }
+    if code_verifier:
+        flow_kwargs["code_verifier"] = code_verifier
+
+    flow = Flow.from_client_config(client_config, **flow_kwargs)
     auth_url, _ = flow.authorization_url(
         access_type="offline",
-        include_granted_scopes="true",
+        include_granted_scopes="false",
         prompt="consent",
         state=state,
     )
@@ -117,18 +150,24 @@ def exchange_code_for_token(
     scopes: list[str],
     redirect_uri: str,
     code: str,
+    *,
+    code_verifier: str | None = None,
 ) -> dict[str, Any]:
-    """Exchange a Google OAuth 2.0 authorization code for credentials JSON."""
+    """Exchange a Google OAuth 2.0 authorization code (+ optional PKCE verifier) for credentials JSON."""
     if not code or not code.strip():
         raise ValueError("OAuth authorization code must not be empty.")
 
     from google_auth_oauthlib.flow import Flow
 
-    flow = Flow.from_client_config(
-        client_config,
-        scopes=list(scopes),
-        redirect_uri=redirect_uri,
-    )
+    flow_kwargs: dict[str, Any] = {
+        "scopes": list(scopes),
+        "redirect_uri": redirect_uri,
+        "autogenerate_code_verifier": False,
+    }
+    if code_verifier:
+        flow_kwargs["code_verifier"] = code_verifier
+
+    flow = Flow.from_client_config(client_config, **flow_kwargs)
     flow.fetch_token(code=code)
     token_data = json.loads(flow.credentials.to_json())
     if not isinstance(token_data, dict):
@@ -286,6 +325,32 @@ class OAuthTokenStore:
         self._session.flush()
         return True
 
+    def get_connection_status(self, sdr_id: str) -> dict[str, dict[str, Any]]:
+        """Return non-secret connection metadata for all supported OAuth providers."""
+        clean_sdr_id = validate_identifier(sdr_id, field_name="sdr_id")
+        rows = self._session.scalars(
+            select(OAuthTokenRecord).where(OAuthTokenRecord.sdr_id == clean_sdr_id)
+        ).all()
+        by_provider = {row.provider: row for row in rows}
+        status_map: dict[str, dict[str, Any]] = {}
+        for provider in sorted(SUPPORTED_OAUTH_PROVIDERS):
+            rec = by_provider.get(provider)
+            if rec is None:
+                status_map[provider] = {
+                    "connected": False,
+                    "scopes": "",
+                    "expires_at": None,
+                    "updated_at": None,
+                }
+            else:
+                status_map[provider] = {
+                    "connected": True,
+                    "scopes": rec.scopes,
+                    "expires_at": rec.expires_at.isoformat() if rec.expires_at else None,
+                    "updated_at": rec.updated_at.isoformat() if rec.updated_at else None,
+                }
+        return status_map
+
     def build_refresh_saver(
         self,
         sdr_id: str,
@@ -312,9 +377,17 @@ class OAuthTokenStore:
         scopes: list[str],
         redirect_uri: str,
         state: str,
+        *,
+        code_verifier: str | None = None,
     ) -> str:
-        """Construct a Google OAuth 2.0 Web Authorization Code consent URL."""
-        return build_google_auth_url(client_config, scopes, redirect_uri, state)
+        """Construct a Google OAuth 2.0 Web Authorization Code (+ optional PKCE) consent URL."""
+        return build_google_auth_url(
+            client_config,
+            scopes,
+            redirect_uri,
+            state,
+            code_verifier=code_verifier,
+        )
 
     @staticmethod
     def exchange_code_for_token(
@@ -322,9 +395,17 @@ class OAuthTokenStore:
         scopes: list[str],
         redirect_uri: str,
         code: str,
+        *,
+        code_verifier: str | None = None,
     ) -> dict[str, Any]:
-        """Exchange a Google OAuth 2.0 authorization code for credentials JSON."""
-        return exchange_code_for_token(client_config, scopes, redirect_uri, code)
+        """Exchange a Google OAuth 2.0 authorization code (+ optional PKCE verifier) for credentials JSON."""
+        return exchange_code_for_token(
+            client_config,
+            scopes,
+            redirect_uri,
+            code,
+            code_verifier=code_verifier,
+        )
 
 
 __all__ = [
@@ -332,4 +413,6 @@ __all__ = [
     "SUPPORTED_OAUTH_PROVIDERS",
     "build_google_auth_url",
     "exchange_code_for_token",
+    "generate_pkce_code_verifier",
+    "load_google_client_config",
 ]

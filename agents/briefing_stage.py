@@ -412,6 +412,46 @@ class DeterministicBriefingStage(BaseAgent):
                 )
                 return bool(existing.get("sent", False)), valid_mode
 
+            gmail_token_store: Any = None
+            refreshed_tokens: list[str | dict[str, Any]] = []
+            oauth_adapter: Any = None
+            try:
+                from sqlalchemy import select as sa_select
+
+                from db.models import OAuthTokenRecord
+                from services.oauth_store import OAuthTokenStore
+                from tools.calendar_tools import GMAIL_SCOPES
+
+                has_token = self.db_session.scalar(
+                    sa_select(OAuthTokenRecord.id).where(
+                        OAuthTokenRecord.sdr_id == sdr_id,
+                        OAuthTokenRecord.provider == "google_gmail",
+                    )
+                )
+                if has_token is not None:
+                    settings = get_settings()
+                    oauth_adapter = OAuthTokenStore(
+                        self.db_session,
+                        encryption_key=settings.token_encryption_key_value,
+                        app_env=settings.app_env,
+                    ).build_refresh_saver(sdr_id, "google_gmail", scopes=GMAIL_SCOPES)
+                    loaded_token = oauth_adapter.load()
+                    if loaded_token:
+
+                        class _ThreadSafeBriefingTokenAdapter:
+                            def load(self) -> dict[str, Any]:
+                                return dict(loaded_token)
+
+                            def save(self, token_json: str | dict[str, Any]) -> None:
+                                refreshed_tokens.append(token_json)
+
+                            def __call__(self, token_json: str | dict[str, Any]) -> None:
+                                self.save(token_json)
+
+                        gmail_token_store = _ThreadSafeBriefingTokenAdapter()
+            except Exception as exc:
+                log_warning("Could not load per-SDR Gmail OAuth token for %s: %s", sdr_id, exc)
+
             delivery = await asyncio.to_thread(
                 send_briefing_email,
                 html_content,
@@ -419,7 +459,10 @@ class DeterministicBriefingStage(BaseAgent):
                 integration_mode=integration_mode,
                 dry_run=dry_run,
                 allowed_domains=allowed_domains,
+                token_store=gmail_token_store,
             )
+            if refreshed_tokens and oauth_adapter is not None:
+                oauth_adapter.save(refreshed_tokens[-1])
             save_idem_fn: Any = save_idempotency
             await _maybe_await(
                 save_idem_fn(

@@ -595,8 +595,11 @@ def test_create_scheduler_agent_default_and_legacy_instruction(tmp_path: Path) -
 @pytest.mark.asyncio
 async def test_deterministic_briefing_stage_error_and_auto_send_false_paths(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify DeterministicBriefingStage handles missing state keys and auto_send_briefing=False."""
+    monkeypatch.setenv("ALLOWED_BRIEFING_DOMAINS", "company.com")
+    config.clear_settings_cache()
     stage = create_briefing_stage()
     session_service = InMemorySessionService()
     runner = Runner(agent=stage, session_service=session_service, app_name="briefing_err")
@@ -642,3 +645,85 @@ async def test_deterministic_briefing_stage_error_and_auto_send_false_paths(
     assert sess.state["scheduler_result"]["briefing_sent"] is False
     assert sess.state["scheduler_result"]["briefing_mode"] == "blocked"
     assert (tmp_path / "no_send.html").is_file()
+
+
+@pytest.mark.asyncio
+async def test_deterministic_briefing_stage_uses_per_sdr_gmail_oauth_store(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify DeterministicBriefingStage loads per-SDR encrypted google_gmail token and persists refreshes."""
+    from cryptography.fernet import Fernet
+
+    from models.schemas import EmailDeliveryResult
+    from services.oauth_store import OAuthTokenStore
+
+    fernet_key = Fernet.generate_key().decode("ascii")
+    monkeypatch.setenv("ALLOWED_BRIEFING_DOMAINS", "company.com")
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", fernet_key)
+    config.clear_settings_cache()
+
+    run_row = PipelineRun(run_id="run_oauth_briefing", sdr_id="sdr_001", status="running")
+    db_session.add(run_row)
+    db_session.flush()
+
+    oauth_store = OAuthTokenStore(db_session, encryption_key=fernet_key, app_env="dev")
+    oauth_store.save_token(
+        sdr_id="sdr_001",
+        provider="google_gmail",
+        token_json={"token": "initial_gmail_tok", "refresh_token": "rt_1"},
+        scopes=["https://www.googleapis.com/auth/gmail.send"],
+    )
+
+    observed: dict[str, Any] = {}
+
+    def _fake_send_briefing(
+        html: str,
+        recipient: str,
+        *,
+        integration_mode: str | None = None,
+        dry_run: bool = False,
+        allowed_domains: Any = None,
+        token_store: Any = None,
+    ) -> EmailDeliveryResult:
+        assert token_store is not None
+        observed["loaded"] = token_store.load()
+        token_store.save(json.dumps({"token": "refreshed_gmail_tok", "refresh_token": "rt_1"}))
+        return EmailDeliveryResult(
+            sent=True,
+            recipient=recipient,
+            mode="real",
+            message_id="gmail_msg_real_01",
+        )
+
+    store = LocalArtifactStore(tmp_path / "artifacts")
+    stage = create_briefing_stage(db_session=db_session, artifact_store=store)
+    session_service = InMemorySessionService()
+    runner = Runner(agent=stage, session_service=session_service, app_name="briefing_oauth")
+    state = _briefing_session_state(
+        tmp_path,
+        run_id="run_oauth_briefing",
+        integration_mode="auto",
+    )
+    await session_service.create_session(
+        app_name="briefing_oauth", user_id="sdr_001", session_id="s_oauth", state=state
+    )
+
+    with patch("agents.briefing_stage.send_briefing_email", side_effect=_fake_send_briefing):
+        _ = [
+            ev
+            async for ev in runner.run_async(
+                user_id="sdr_001",
+                session_id="s_oauth",
+                new_message=types.Content(role="user", parts=[types.Part(text="Go")]),
+            )
+        ]
+
+    assert observed["loaded"]["token"] == "initial_gmail_tok"
+    persisted = oauth_store.load_token("sdr_001", "google_gmail")
+    assert persisted is not None
+    assert persisted["token"] == "refreshed_gmail_tok"
+    sess = await session_service.get_session(
+        app_name="briefing_oauth", user_id="sdr_001", session_id="s_oauth"
+    )
+    assert sess is not None
+    assert sess.state["scheduler_result"]["briefing_mode"] == "real"

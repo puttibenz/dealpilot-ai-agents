@@ -696,3 +696,195 @@ def test_auth_cookie_and_csrf_token_helpers_and_admin_access(
     assert verify_csrf_token(tok, "sess_abc", "secret-key") is True
     assert verify_csrf_token(tok, "sess_other", "secret-key") is False
     assert verify_csrf_token(tok, "sess_abc", "wrong-key") is False
+
+
+def test_google_web_oauth_connect_callback_status_and_disconnect(
+    temp_db_url: str, tmp_path: Path
+) -> None:
+    """Verify Google Web OAuth PKCE connect -> callback -> encrypted DB store -> disconnect flow."""
+    from urllib.parse import parse_qs, urlparse
+
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    secret_file = tmp_path / "client_secret.json"
+    secret_file.write_text(
+        json.dumps(
+            {
+                "web": {
+                    "client_id": "test-client-id.apps.googleusercontent.com",
+                    "client_secret": "test-client-secret",
+                    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                    "token_uri": "https://oauth2.googleapis.com/token",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    fernet_key = Fernet.generate_key().decode("ascii")
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        app_env="dev",
+        database_url=SecretStr(temp_db_url),
+        gmail_credentials_path=str(secret_file),
+        token_encryption_key=SecretStr(fernet_key),
+    )
+    app, _ = _build_test_app(temp_db_url, tmp_path, settings=settings)
+
+    with TestClient(app) as client:
+        # Login via dev session cookie to obtain CSRF token
+        r_login = client.post(
+            "/login",
+            data={"email": "somchai@example.com"},
+            follow_redirects=False,
+        )
+        assert r_login.status_code == 303
+        csrf_token = client.cookies.get(CSRF_COOKIE_NAME)
+        assert csrf_token
+
+        # Status initially disconnected
+        r_status0 = client.get("/api/v1/oauth/status")
+        assert r_status0.status_code == 200
+        body0 = r_status0.json()
+        assert body0["client_secret_configured"] is True
+        assert body0["providers"]["google_gmail"]["connected"] is False
+
+        # Connect without CSRF -> 403
+        r_no_csrf = client.post(
+            "/oauth/google/connect",
+            data={"provider": "google_gmail", "sdr_id": "sdr_001"},
+            follow_redirects=False,
+        )
+        assert r_no_csrf.status_code == 403
+
+        # Connect with CSRF -> 303 to Google consent URL with PKCE challenge + HttpOnly state cookie
+        captured_verifier: dict[str, str | None] = {}
+
+        def _fake_build_url(
+            cfg: dict[str, Any],
+            scopes: list[str],
+            redirect_uri: str,
+            state: str,
+            *,
+            code_verifier: str | None = None,
+        ) -> str:
+            captured_verifier["value"] = code_verifier
+            return f"https://accounts.google.com/o/oauth2/auth?state={state}&scope={scopes[0]}"
+
+        with patch.object(ui_app_mod, "build_google_auth_url", side_effect=_fake_build_url):
+            r_connect = client.post(
+                "/oauth/google/connect",
+                data={
+                    "provider": "google_gmail",
+                    "sdr_id": "sdr_001",
+                    "csrf_token": csrf_token,
+                },
+                follow_redirects=False,
+            )
+        assert r_connect.status_code == 303
+        location = r_connect.headers["location"]
+        assert location.startswith("https://accounts.google.com/o/oauth2/auth")
+        state_val = parse_qs(urlparse(location).query)["state"][0]
+        assert state_val
+        assert captured_verifier["value"] and len(captured_verifier["value"]) >= 43
+
+        # Callback with wrong state -> rejected & cookie cleared
+        r_bad_state = client.get(
+            "/oauth/google/callback?code=abc&state=tampered",
+            follow_redirects=False,
+        )
+        assert r_bad_state.status_code == 303
+        assert "oauth_error=invalid_state" in r_bad_state.headers["location"]
+
+        # Re-initiate connect and complete callback cleanly
+        with patch.object(ui_app_mod, "build_google_auth_url", side_effect=_fake_build_url):
+            r_connect2 = client.post(
+                "/oauth/google/connect",
+                data={
+                    "provider": "google_gmail",
+                    "sdr_id": "sdr_001",
+                    "csrf_token": csrf_token,
+                },
+                follow_redirects=False,
+            )
+        state_val2 = parse_qs(urlparse(r_connect2.headers["location"]).query)["state"][0]
+        verifier2 = captured_verifier["value"]
+
+        exchanged_verifiers: list[str | None] = []
+
+        def _fake_exchange(
+            cfg: dict[str, Any],
+            scopes: list[str],
+            redirect_uri: str,
+            code: str,
+            *,
+            code_verifier: str | None = None,
+        ) -> dict[str, Any]:
+            exchanged_verifiers.append(code_verifier)
+            return {
+                "token": "synthetic_live_gmail_token",
+                "refresh_token": "synthetic_refresh_token",
+                "scopes": scopes,
+            }
+
+        with patch.object(ui_app_mod, "exchange_code_for_token", side_effect=_fake_exchange):
+            r_cb = client.get(
+                f"/oauth/google/callback?code=google_auth_code_123&state={state_val2}",
+                follow_redirects=False,
+            )
+        assert r_cb.status_code == 303
+        assert "oauth_connected=google_gmail" in r_cb.headers["location"]
+        assert exchanged_verifiers == [verifier2]
+
+        # Status now connected & Dashboard shows Connected
+        r_status1 = client.get("/api/v1/oauth/status")
+        assert r_status1.status_code == 200
+        assert r_status1.json()["providers"]["google_gmail"]["connected"] is True
+        r_dash = client.get("/?oauth_connected=google_gmail")
+        assert r_dash.status_code == 200
+        assert "Connected Gmail (Send)" in r_dash.text
+
+        # Disconnect with CSRF removes encrypted token
+        r_disc = client.post(
+            "/oauth/google/disconnect",
+            data={
+                "provider": "google_gmail",
+                "sdr_id": "sdr_001",
+                "csrf_token": csrf_token,
+            },
+            follow_redirects=False,
+        )
+        assert r_disc.status_code == 303
+        assert "oauth_disconnected=google_gmail" in r_disc.headers["location"]
+        assert (
+            client.get("/api/v1/oauth/status").json()["providers"]["google_gmail"]["connected"]
+            is False
+        )
+
+    # Configured BRIEFING_RECIPIENT_EMAIL takes precedence over seeded @example.com SDR email
+    custom_settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        app_env="dev",
+        database_url=SecretStr(temp_db_url),
+        briefing_recipient_email="sales-ops@gmail.com",
+        allowed_briefing_domains=["gmail.com"],
+    )
+    app2, _ = _build_test_app(temp_db_url, tmp_path, settings=custom_settings)
+    with TestClient(app2) as client2:
+        r_login2 = client2.post(
+            "/login",
+            data={"email": "somchai@example.com"},
+            follow_redirects=False,
+        )
+        assert r_login2.status_code == 303
+        csrf2 = client2.cookies.get(CSRF_COOKIE_NAME)
+        assert csrf2
+        r_dash2 = client2.get("/")
+        assert r_dash2.status_code == 200
+        assert 'value="sales-ops@gmail.com"' in r_dash2.text
+        r_job2 = client2.post(
+            "/api/v1/jobs",
+            json={"top_n": 1},
+            headers={CSRF_HEADER_NAME: csrf2},
+        )
+        assert r_job2.status_code == 202

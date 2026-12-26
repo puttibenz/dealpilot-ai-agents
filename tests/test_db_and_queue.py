@@ -369,6 +369,7 @@ def test_research_cache_ttl_hit_expiry_and_corruption(db_session: Session) -> No
 
 def test_oauth_token_store_encryption_prod_fail_closed_and_refresh_saver(
     db_session: Session,
+    tmp_path: Path,
 ) -> None:
     """Verify OAuthTokenStore Fernet encryption at rest, prod missing-key fail-closed, and refresh adapter."""
     # Prod/staging without TOKEN_ENCRYPTION_KEY fails closed
@@ -421,18 +422,53 @@ def test_oauth_token_store_encryption_prod_fail_closed_and_refresh_saver(
     with pytest.raises(ValueError, match="Unsupported OAuth provider"):
         store.load_token("sdr_001", "invalid_provider")
 
-    # Mocked Google Web OAuth helpers
+    # Mocked Google Web OAuth helpers (PKCE + least-privilege split scopes)
+    from services.oauth_store import generate_pkce_code_verifier, load_google_client_config
+
+    verifier = generate_pkce_code_verifier()
+    assert 43 <= len(verifier) <= 128
+
     fake_flow = MagicMock()
     fake_flow.authorization_url.return_value = (
         "https://accounts.google.com/o/oauth2/auth?state=s1",
         "s1",
     )
     fake_flow.credentials.to_json.return_value = json.dumps({"token": "exchanged_tok"})
-    with patch("google_auth_oauthlib.flow.Flow.from_client_config", return_value=fake_flow):
-        auth_url = build_google_auth_url({"web": {}}, ["scope1"], "https://app/cb", "s1")
+    with patch(
+        "google_auth_oauthlib.flow.Flow.from_client_config", return_value=fake_flow
+    ) as mock_from_cfg:
+        auth_url = build_google_auth_url(
+            {"web": {}}, ["scope1"], "https://app/cb", "s1", code_verifier=verifier
+        )
         assert auth_url.startswith("https://accounts.google.com/")
-        exchanged = exchange_code_for_token({"web": {}}, ["scope1"], "https://app/cb", "code123")
+        exchanged = exchange_code_for_token(
+            {"web": {}}, ["scope1"], "https://app/cb", "code123", code_verifier=verifier
+        )
         assert exchanged["token"] == "exchanged_tok"
+        for call in mock_from_cfg.call_args_list:
+            assert call.kwargs["autogenerate_code_verifier"] is False
+            assert call.kwargs["code_verifier"] == verifier
+        assert fake_flow.authorization_url.call_args.kwargs["include_granted_scopes"] == "false"
+
+    # Connection status summary & client config loader
+    status_before = store.get_connection_status("sdr_001")
+    assert status_before["google_gmail"]["connected"] is False
+    assert status_before["google_calendar"]["connected"] is False
+    store.save_token("sdr_001", "google_gmail", {"token": "tok_g"}, scopes=["gmail.send"])
+    status_after = store.get_connection_status("sdr_001")
+    assert status_after["google_gmail"]["connected"] is True
+    assert status_after["google_calendar"]["connected"] is False
+
+    secret_file = tmp_path / "client_secret.json"
+    secret_file.write_text(json.dumps({"web": {"client_id": "cid"}}), encoding="utf-8")
+    loaded_cfg = load_google_client_config(secret_file)
+    assert loaded_cfg["web"]["client_id"] == "cid"
+    bad_file = tmp_path / "bad_secret.json"
+    bad_file.write_text(json.dumps({"other": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="top-level 'web' or 'installed'"):
+        load_google_client_config(bad_file)
+    with pytest.raises(FileNotFoundError):
+        load_google_client_config(tmp_path / "missing.json")
 
 
 def test_local_and_gcs_artifact_stores(tmp_path: Path) -> None:

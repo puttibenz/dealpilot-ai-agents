@@ -116,6 +116,11 @@ def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
 
     monkeypatch.setattr(calendar_tools_mod, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(email_tools_mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        config,
+        "_build_settings",
+        lambda *, load_env: config.Settings(_env_file=None),  # type: ignore[call-arg]
+    )
 
     try:
         yield

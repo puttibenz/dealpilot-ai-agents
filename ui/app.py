@@ -12,18 +12,22 @@ and Internal Cloud Tasks / Cloud Scheduler Webhook for DealPilot AI Agents.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
+import hmac
 import inspect
 import json
 import os
+import secrets
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import jinja2
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
@@ -32,7 +36,7 @@ from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
 import main as pipeline_main
-from config import Settings, get_settings
+from config import PROJECT_ROOT, Settings, get_settings
 from db.models import LeadRecord, OutboundApproval, PipelineRun, RunLog, SDRUser
 from db.session import (
     append_run_log,
@@ -71,6 +75,14 @@ from services.approval_service import (
 from services.artifact_store import get_artifact_store
 from services.crm_repository import PostgresCRMRepository
 from services.job_queue import PostgresJobQueue, get_job_dispatcher
+from services.oauth_store import (
+    OAuthTokenStore,
+    build_google_auth_url,
+    exchange_code_for_token,
+    generate_pkce_code_verifier,
+    load_google_client_config,
+)
+from tools.calendar_tools import CALENDAR_SCOPES, GMAIL_SCOPES
 from utils.logging import (
     clear_log_context,
     configure_logging,
@@ -90,6 +102,33 @@ templates = Jinja2Templates(env=_JINJA_ENV)
 
 CSRF_COOKIE_NAME = "dealpilot_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
+OAUTH_STATE_COOKIE_NAME = "dealpilot_oauth_state"
+_OAUTH_STATE_TTL_SECONDS = 600
+_OAUTH_PROVIDER_SCOPES: dict[str, list[str]] = {
+    "google_gmail": list(GMAIL_SCOPES),
+    "google_calendar": list(CALENDAR_SCOPES),
+}
+_OAUTH_PROVIDER_LABELS: dict[str, str] = {
+    "google_gmail": "Gmail (Send)",
+    "google_calendar": "Google Calendar (Events)",
+}
+_OAUTH_FLASH_ERRORS: dict[str, str] = {
+    "missing_client_secret": (
+        "Google OAuth client secret file not found. Place your Web OAuth JSON at "
+        "credentials/client_secret.json (or set GMAIL_CREDENTIALS_PATH)."
+    ),
+    "invalid_client_secret": (
+        "Google OAuth client secret JSON is invalid. Download a Web application OAuth client JSON "
+        "from Google Cloud Console."
+    ),
+    "invalid_provider": "Unsupported OAuth provider requested.",
+    "google_denied": "Google authorization was cancelled or denied.",
+    "invalid_state": "OAuth state check failed or expired. Please try connecting again.",
+    "exchange_failed": (
+        "Google token exchange failed. Verify the Authorized Redirect URI in Google Cloud Console "
+        "and try again."
+    ),
+}
 
 PORTAL_CSP = (
     "default-src 'self'; "
@@ -100,7 +139,7 @@ PORTAL_CSP = (
     "frame-src 'self'; "
     "frame-ancestors 'self'; "
     "base-uri 'self'; "
-    "form-action 'self'"
+    "form-action 'self' https://accounts.google.com"
 )
 BRIEFING_IFRAME_CSP = (
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"
@@ -174,6 +213,69 @@ def _resolve_settings(request: Request) -> Settings:
 def _resolve_db_url(request: Request) -> str | None:
     db_url = getattr(getattr(request.app, "state", None), "database_url", None)
     return str(db_url) if db_url else None
+
+
+def _oauth_state_fernet(secret: str) -> Fernet:
+    key_material = hashlib.sha256(f"dealpilot-oauth-state-v1:{secret}".encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key_material))
+
+
+def _seal_oauth_state(payload: dict[str, Any], secret: str) -> str:
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return _oauth_state_fernet(secret).encrypt(raw).decode("ascii")
+
+
+def _unseal_oauth_state(token: str, secret: str) -> dict[str, Any] | None:
+    if not token or not token.strip():
+        return None
+    try:
+        raw = _oauth_state_fernet(secret).decrypt(
+            token.strip().encode("ascii"), ttl=_OAUTH_STATE_TTL_SECONDS
+        )
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except (InvalidToken, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _google_client_secret_exists(settings: Settings) -> bool:
+    raw_path = (settings.gmail_credentials_path or "").strip()
+    if not raw_path:
+        return False
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.is_file()
+
+
+def _build_oauth_redirect_uri(request: Request) -> str:
+    uri = str(request.url_for("google_oauth_callback"))
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+    if forwarded_proto == "https" and uri.startswith("http://"):
+        return "https://" + uri[len("http://") :]
+    return uri
+
+
+def _dashboard_redirect_url(
+    sdr_id: str | None = None,
+    **params: str,
+) -> str:
+    query: dict[str, str] = {}
+    if sdr_id:
+        query["sdr_id"] = sdr_id
+    for key, val in params.items():
+        if val:
+            query[key] = val
+    return "/?" + urlencode(query) if query else "/"
+
+
+def _resolve_default_briefing_recipient(settings: Settings, sdr_email: str | None) -> str:
+    """Prefer an explicitly configured BRIEFING_RECIPIENT_EMAIL over seeded example.com SDR emails."""
+    configured = (settings.briefing_recipient_email or "").strip()
+    sdr_clean = (sdr_email or "").strip()
+    if configured and configured.lower() != "sdr@example.com":
+        return configured
+    return sdr_clean or configured
 
 
 def _session_cookie_csrf_subject(raw_cookie: str) -> str:
@@ -679,6 +781,250 @@ def create_app() -> FastAPI:
         return response
 
     # ------------------------------------------------------------------
+    # Google OAuth 2.0 Web Authorization Code + PKCE (Per-SDR Encrypted)
+    # ------------------------------------------------------------------
+
+    @application.post("/oauth/google/connect")
+    async def google_oauth_connect(
+        request: Request,
+        user: CurrentUser,
+    ) -> RedirectResponse:
+        settings = _resolve_settings(request)
+        form = await request.form()
+        raw_csrf = form.get("csrf_token")
+        form_csrf = str(raw_csrf) if raw_csrf is not None else None
+        _verify_csrf_if_required(request, user, settings, form_token=form_csrf)
+        request.app.state.mutation_rate_limiter.check(f"oauth:{user.sdr_id}")
+
+        provider = str(form.get("provider") or "").strip().lower()
+        raw_sdr = str(form.get("sdr_id") or "").strip()
+        target_sdr_id = _validate_safe_id(raw_sdr, "sdr_id") if raw_sdr else user.sdr_id
+        require_sdr_access(user, target_sdr_id)
+
+        scopes = _OAUTH_PROVIDER_SCOPES.get(provider)
+        if scopes is None:
+            return RedirectResponse(
+                url=_dashboard_redirect_url(target_sdr_id, oauth_error="invalid_provider"),
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        try:
+            client_config = load_google_client_config(settings.gmail_credentials_path)
+        except FileNotFoundError:
+            return RedirectResponse(
+                url=_dashboard_redirect_url(target_sdr_id, oauth_error="missing_client_secret"),
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+        except ValueError as exc:
+            log_warning("Invalid Google OAuth client secret configuration: %s", exc)
+            return RedirectResponse(
+                url=_dashboard_redirect_url(target_sdr_id, oauth_error="invalid_client_secret"),
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        redirect_uri = _build_oauth_redirect_uri(request)
+        state_nonce = secrets.token_urlsafe(32)
+        code_verifier = generate_pkce_code_verifier()
+        auth_url = build_google_auth_url(
+            client_config,
+            scopes,
+            redirect_uri,
+            state_nonce,
+            code_verifier=code_verifier,
+        )
+
+        sealed_state = _seal_oauth_state(
+            {
+                "state": state_nonce,
+                "sdr_id": target_sdr_id,
+                "provider": provider,
+                "code_verifier": code_verifier,
+                "redirect_uri": redirect_uri,
+            },
+            settings.session_secret_key_value,
+        )
+        secure_cookie = settings.app_env != "dev"
+        response = RedirectResponse(url=auth_url, status_code=status.HTTP_303_SEE_OTHER)
+        response.set_cookie(
+            key=OAUTH_STATE_COOKIE_NAME,
+            value=sealed_state,
+            httponly=True,
+            samesite="lax",
+            secure=secure_cookie,
+            max_age=_OAUTH_STATE_TTL_SECONDS,
+            path="/oauth/google/callback",
+        )
+        return response
+
+    @application.get("/oauth/google/callback", name="google_oauth_callback")
+    async def google_oauth_callback(
+        request: Request,
+        code: Annotated[str | None, Query()] = None,
+        state: Annotated[str | None, Query()] = None,
+        error: Annotated[str | None, Query()] = None,
+    ) -> Response:
+        auth_result = _authenticate_html_page(request)
+        if isinstance(auth_result, RedirectResponse):
+            return auth_result
+        user = auth_result
+        settings = _resolve_settings(request)
+
+        def _redirect_and_clear(url: str) -> RedirectResponse:
+            resp = RedirectResponse(url=url, status_code=status.HTTP_303_SEE_OTHER)
+            resp.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, path="/oauth/google/callback")
+            return resp
+
+        if error:
+            log_warning(
+                "Google OAuth callback returned error=%s for sdr_id=%s.", error, user.sdr_id
+            )
+            return _redirect_and_clear(_dashboard_redirect_url(oauth_error="google_denied"))
+
+        raw_cookie = request.cookies.get(OAUTH_STATE_COOKIE_NAME, "")
+        sealed_payload = _unseal_oauth_state(raw_cookie, settings.session_secret_key_value)
+        if sealed_payload is None or not state or not code:
+            return _redirect_and_clear(_dashboard_redirect_url(oauth_error="invalid_state"))
+
+        expected_state = str(sealed_payload.get("state") or "")
+        provider = str(sealed_payload.get("provider") or "").strip().lower()
+        cookie_sdr_id = str(sealed_payload.get("sdr_id") or "").strip()
+        code_verifier = str(sealed_payload.get("code_verifier") or "")
+        redirect_uri = str(sealed_payload.get("redirect_uri") or "")
+
+        if not expected_state or not hmac.compare_digest(expected_state, state):
+            return _redirect_and_clear(_dashboard_redirect_url(oauth_error="invalid_state"))
+
+        scopes = _OAUTH_PROVIDER_SCOPES.get(provider)
+        if scopes is None or not cookie_sdr_id or not redirect_uri:
+            return _redirect_and_clear(_dashboard_redirect_url(oauth_error="invalid_state"))
+
+        target_sdr_id = _validate_safe_id(cookie_sdr_id, "sdr_id")
+        require_sdr_access(user, target_sdr_id)
+
+        try:
+            client_config = load_google_client_config(settings.gmail_credentials_path)
+            token_data = await asyncio.to_thread(
+                exchange_code_for_token,
+                client_config,
+                scopes,
+                redirect_uri,
+                code,
+                code_verifier=code_verifier or None,
+            )
+        except FileNotFoundError:
+            return _redirect_and_clear(
+                _dashboard_redirect_url(target_sdr_id, oauth_error="missing_client_secret")
+            )
+        except Exception as exc:
+            log_error(
+                "Google OAuth token exchange failed for sdr_id=%s provider=%s: %s",
+                target_sdr_id,
+                provider,
+                mask_pii(str(exc)),
+            )
+            return _redirect_and_clear(
+                _dashboard_redirect_url(target_sdr_id, oauth_error="exchange_failed")
+            )
+
+        db_url = _resolve_db_url(request)
+        with session_scope(db_url) as session:
+            store = OAuthTokenStore(
+                session,
+                encryption_key=settings.token_encryption_key_value,
+                app_env=settings.app_env,
+            )
+            store.save_token(
+                sdr_id=target_sdr_id,
+                provider=provider,
+                token_json=token_data,
+                scopes=token_data.get("scopes") or scopes,
+            )
+            record_audit_event(
+                session,
+                actor=user.email,
+                sdr_id=target_sdr_id,
+                action="oauth.connected",
+                resource_type="oauth_token",
+                resource_id=provider,
+                metadata={"provider": provider, "scopes": scopes},
+            )
+
+        return _redirect_and_clear(_dashboard_redirect_url(target_sdr_id, oauth_connected=provider))
+
+    @application.post("/oauth/google/disconnect")
+    async def google_oauth_disconnect(
+        request: Request,
+        user: CurrentUser,
+    ) -> RedirectResponse:
+        settings = _resolve_settings(request)
+        form = await request.form()
+        raw_csrf = form.get("csrf_token")
+        form_csrf = str(raw_csrf) if raw_csrf is not None else None
+        _verify_csrf_if_required(request, user, settings, form_token=form_csrf)
+        request.app.state.mutation_rate_limiter.check(f"oauth:{user.sdr_id}")
+
+        provider = str(form.get("provider") or "").strip().lower()
+        raw_sdr = str(form.get("sdr_id") or "").strip()
+        target_sdr_id = _validate_safe_id(raw_sdr, "sdr_id") if raw_sdr else user.sdr_id
+        require_sdr_access(user, target_sdr_id)
+
+        if provider not in _OAUTH_PROVIDER_SCOPES:
+            return RedirectResponse(
+                url=_dashboard_redirect_url(target_sdr_id, oauth_error="invalid_provider"),
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        db_url = _resolve_db_url(request)
+        with session_scope(db_url) as session:
+            store = OAuthTokenStore(
+                session,
+                encryption_key=settings.token_encryption_key_value,
+                app_env=settings.app_env,
+            )
+            deleted = store.delete_token(target_sdr_id, provider)
+            if deleted:
+                record_audit_event(
+                    session,
+                    actor=user.email,
+                    sdr_id=target_sdr_id,
+                    action="oauth.disconnected",
+                    resource_type="oauth_token",
+                    resource_id=provider,
+                    metadata={"provider": provider},
+                )
+
+        return RedirectResponse(
+            url=_dashboard_redirect_url(target_sdr_id, oauth_disconnected=provider),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @application.get("/api/v1/oauth/status")
+    def get_oauth_status(
+        request: Request,
+        user: CurrentUser,
+        sdr_id: Annotated[str | None, Query()] = None,
+    ) -> dict[str, Any]:
+        settings = _resolve_settings(request)
+        target_sdr_id = _validate_safe_id(sdr_id, "sdr_id") if sdr_id else user.sdr_id
+        require_sdr_access(user, target_sdr_id)
+
+        db_url = _resolve_db_url(request)
+        with session_scope(db_url) as session:
+            store = OAuthTokenStore(
+                session,
+                encryption_key=settings.token_encryption_key_value,
+                app_env=settings.app_env,
+            )
+            providers = store.get_connection_status(target_sdr_id)
+
+        return {
+            "sdr_id": target_sdr_id,
+            "client_secret_configured": _google_client_secret_exists(settings),
+            "redirect_uri": _build_oauth_redirect_uri(request),
+            "providers": providers,
+        }
+
+    # ------------------------------------------------------------------
     # Authenticated HTML Portal Pages
     # ------------------------------------------------------------------
 
@@ -686,6 +1032,9 @@ def create_app() -> FastAPI:
     def dashboard_page(
         request: Request,
         sdr_id: Annotated[str | None, Query()] = None,
+        oauth_connected: Annotated[str | None, Query()] = None,
+        oauth_disconnected: Annotated[str | None, Query()] = None,
+        oauth_error: Annotated[str | None, Query()] = None,
     ) -> Response:
         auth_result = _authenticate_html_page(request)
         if isinstance(auth_result, RedirectResponse):
@@ -741,6 +1090,31 @@ def create_app() -> FastAPI:
                 )
                 or 0
             )
+            oauth_status = OAuthTokenStore(
+                session,
+                encryption_key=settings.token_encryption_key_value,
+                app_env=settings.app_env,
+            ).get_connection_status(target_sdr_id)
+
+        oauth_notice: dict[str, str] | None = None
+        if oauth_connected and oauth_connected in _OAUTH_PROVIDER_LABELS:
+            oauth_notice = {
+                "kind": "success",
+                "message": (
+                    f"Connected {_OAUTH_PROVIDER_LABELS[oauth_connected]} for {target_sdr_id}. "
+                    "OAuth token encrypted and stored in database."
+                ),
+            }
+        elif oauth_disconnected and oauth_disconnected in _OAUTH_PROVIDER_LABELS:
+            oauth_notice = {
+                "kind": "info",
+                "message": f"Disconnected {_OAUTH_PROVIDER_LABELS[oauth_disconnected]} for {target_sdr_id}.",
+            }
+        elif oauth_error and oauth_error in _OAUTH_FLASH_ERRORS:
+            oauth_notice = {
+                "kind": "error",
+                "message": _OAUTH_FLASH_ERRORS[oauth_error],
+            }
 
         has_briefing = bool(
             latest_briefing_run
@@ -778,11 +1152,19 @@ def create_app() -> FastAPI:
                 "integration_mode": settings.integration_mode,
                 "default_top_n": settings.default_top_n,
                 "auto_send_briefing": settings.auto_send_briefing,
+                "default_recipient_email": _resolve_default_briefing_recipient(
+                    settings, target_sdr.email if target_sdr is not None else user.email
+                ),
                 "latest_briefing_run": latest_briefing_run,
                 "has_briefing": has_briefing,
                 "recent_runs": recent_runs,
                 "pending_approvals_count": pending_count,
                 "leads_count": leads_count,
+                "oauth_status": oauth_status,
+                "google_client_secret_configured": _google_client_secret_exists(settings),
+                "gmail_credentials_path": settings.gmail_credentials_path,
+                "oauth_redirect_uri": _build_oauth_redirect_uri(request),
+                "oauth_notice": oauth_notice,
             },
         )
 
@@ -970,10 +1352,8 @@ def create_app() -> FastAPI:
         db_url = _resolve_db_url(request)
         with session_scope(db_url) as session:
             sdr_record = session.scalar(select(SDRUser).where(SDRUser.sdr_id == target_sdr_id))
-            candidate_recipient = (
-                payload.recipient_email
-                or (sdr_record.email if sdr_record is not None else None)
-                or settings.briefing_recipient_email
+            candidate_recipient = payload.recipient_email or _resolve_default_briefing_recipient(
+                settings, sdr_record.email if sdr_record is not None else None
             )
             try:
                 validated_recipient = assert_briefing_recipient_allowed(
@@ -1594,6 +1974,7 @@ __all__ = [
     "BRIEFING_IFRAME_CSP",
     "CSRF_COOKIE_NAME",
     "CSRF_HEADER_NAME",
+    "OAUTH_STATE_COOKIE_NAME",
     "PORTAL_CSP",
     "app",
     "create_app",

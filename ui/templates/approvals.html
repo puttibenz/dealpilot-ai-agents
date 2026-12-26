@@ -302,7 +302,16 @@
                         }
                         statusBadge.textContent = data.status || 'executed';
                         statusBadge.className = 'badge badge-success approval-status-badge';
-                        setFeedback(feedback, 'success', 'Approved and executed successfully.');
+                        const res = data.result || {};
+                        let detailMsg = 'Approved and executed successfully.';
+                        if (res.delivery && res.delivery.mode) {
+                            detailMsg = 'Email executed (mode=' + res.delivery.mode + (res.delivery.message_id ? ', id=' + res.delivery.message_id : '') + ').';
+                        } else if (Array.isArray(res.events) && res.events.length > 0) {
+                            const modes = res.events.map(function (ev) { return ev.mode || 'unknown'; });
+                            const firstMode = modes[0];
+                            detailMsg = 'Created ' + res.events.length + ' calendar event(s) (mode=' + firstMode + ').';
+                        }
+                        setFeedback(feedback, 'success', detailMsg);
                         decrementPendingBadge();
                     } catch (err) {
                         setFeedback(feedback, 'error', 'Network error while executing approval.');

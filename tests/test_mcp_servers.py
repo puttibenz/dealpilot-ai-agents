@@ -44,6 +44,8 @@ def _server_env(module_name: str) -> dict[str, str]:
         overrides["SEARCH_MODE"] = "mock"
     if module_name in {"mcp_servers.calendar_server", "mcp_servers.gmail_server"}:
         overrides["INTEGRATION_MODE"] = "mock"
+    if module_name == "mcp_servers.gmail_server":
+        overrides["ALLOWED_BRIEFING_DOMAINS"] = "example.com"
     return build_server_env(module_name, env_overrides=overrides)
 
 
