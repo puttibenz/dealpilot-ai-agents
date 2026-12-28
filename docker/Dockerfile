@@ -3,7 +3,7 @@
 # ==============================================================================
 # Stage 1: Builder — resolve & compile locked production dependencies via uv
 # ==============================================================================
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /uvx /usr/local/bin/
 
@@ -19,7 +19,7 @@ RUN uv sync --frozen --no-dev --no-install-project --python /usr/local/bin/pytho
 # ==============================================================================
 # Stage 2: Runtime — hardened non-root container with read-only app source
 # ==============================================================================
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
